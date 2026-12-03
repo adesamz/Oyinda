@@ -139,3 +139,19 @@ describe('Supabase Storage backend', () => {
     await expect(deleteObject('../../etc/passwd')).rejects.toThrow(/Invalid storage key/);
   });
 });
+
+describe('Supabase setup script (deploy/supabase-setup.sql)', () => {
+  it('contains every migration, with the checksum the migrator expects, so it cannot fall behind the schema', async () => {
+    const { readFileSync, readdirSync } = await import('node:fs');
+    const { createHash } = await import('node:crypto');
+    const script = readFileSync(new URL('../../../deploy/supabase-setup.sql', import.meta.url), 'utf8');
+    const dir = new URL('../src/db/migrations/', import.meta.url);
+    for (const f of readdirSync(dir).filter((x) => x.endsWith('.sql'))) {
+      const checksum = createHash('sha256').update(readFileSync(new URL(f, dir), 'utf8')).digest('hex');
+      expect(script, `${f} is missing or changed: regenerate with pnpm --filter @gazelle/api supabase:sql`).toContain(`VALUES ('${f}', '${checksum}')`);
+    }
+    expect(script).toMatch(/^BEGIN;$/m);
+    expect(script.trimEnd()).toMatch(/COMMIT;$/);
+    expect(script).not.toMatch(/^\\/m); // no psql meta-commands: the Supabase SQL Editor is not psql
+  });
+});

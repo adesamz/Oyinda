@@ -33,7 +33,24 @@ containers: Railway, Fly.io, Google Cloud Run, Azure Container Apps, or the Bank
 Nothing else needs creating by hand. On first start Credit360 creates its tables and a private `credit360-documents`
 storage bucket.
 
-## 2. Set up the database from GitHub (no app host needed yet)
+## 2. Set up the database
+
+Two ways. 2a gives the schema and configuration only; 2b also loads the DEMO data. You can run 2b after 2a.
+
+### 2a. Paste one SQL script (quickest, no demo data)
+
+1. Open [`deploy/supabase-setup.sql`](../deploy/supabase-setup.sql) on GitHub and click **Raw**, or **Download raw
+   file**. Select all and copy.
+2. In Supabase, open **SQL Editor → New query**, paste, and click **Run**.
+3. It takes a few seconds and creates the 89 tables, the baseline configuration (roles, permissions, products,
+   workflow and approval rules, notification templates, with their audit trail), and the Data API lockdown. If any
+   statement fails, nothing is changed. Running it a second time stops with "Credit360 is already set up".
+
+It holds no customer data and no secrets. The DEMO customers and staff are encrypted with your own `DATA_KEY`, so they
+cannot be in a shared script: they load when the app first starts (`SEED_DEMO_DATA=true` in `render.yaml`), or run the
+GitHub Action below with **Load the DEMO users and data** ticked (it skips the parts already in place).
+
+### 2b. GitHub Action (includes the DEMO data)
 
 The **Supabase database setup** GitHub Action creates the tables, locks down Supabase's Data API (section 5), loads
 the DEMO data and checks the result. Afterwards the whole database can be browsed in Supabase Studio, before the app
