@@ -99,11 +99,46 @@ migrations if the app is not hosted yet.
    | `SUPABASE_URL` | The Project URL from step 1.5 |
    | `SUPABASE_SERVICE_ROLE_KEY` | The service_role or secret key from step 1.5 |
    | `WEB_ORIGIN` | The service's address, e.g. `https://credit360.onrender.com`. If you do not know it yet, enter a placeholder, deploy, then set the real address under **Environment** and redeploy |
-   | `MOCK_AD_DEMO_PASSWORD` | The same DEMO staff password as the GitHub secret |
+   | `MOCK_AD_DEMO_PASSWORD` | The same value as the GitHub secret (used only for directory sign-in) |
+   | `DEMO_STAFF_PASSWORD` | A temporary password for the DEMO staff accounts (section 3a). Make it in a password manager: at least 14 characters, with upper and lower case, a digit and a symbol, and no staff name in it |
    | `HMAC_KEY`, `DATA_KEY` | The same two keys as the GitHub secrets from step 2. Different keys cannot read the data |
+
+   `render.yaml` also sets `APP_ENV=staging`, `STAFF_AUTH_MODE=local`, `BOOTSTRAP_ADMIN_USERNAME=demo.superadmin`,
+   `SEED_DEMO_DATA=true`, `DATABASE_POOL_MAX=5`, `PROCESS_TYPE=all` and `STORAGE_BACKEND=supabase`. A service created by
+   hand (not from the Blueprint) needs these set too. The container refuses to start without `APP_ENV` and `WEB_ORIGIN`.
 
 3. **Apply.** The first deploy builds the image, applies any new migrations, and starts the web app and the worker.
    If you skipped step 2, it also creates the tables and loads the DEMO data. Open the service's address when the deploy shows **Live**.
+
+### 3a. Staff sign-in on the hosted demo
+
+The hosted demo has no Active Directory, so staff sign in with a Credit360 password and an authenticator app
+(`STAFF_AUTH_MODE=local`). Passwords are stored only as salted scrypt hashes, under the staff password policy, history
+and lockout rules. MFA is required for everyone: the first sign-in shows a QR code to enrol an authenticator (Google
+Authenticator, Microsoft Authenticator, 1Password …). No password is in the repository or the logs.
+
+- **DEMO staff accounts** (`demo.rm`, `demo.analyst`, `demo.admin` … see the README). On start-up, each DEMO account that
+  has never had a password is given `DEMO_STAFF_PASSWORD`. Accounts that already have one are never changed, so a
+  password a tester changes is kept. To read it: Render → the service → **Environment** → `DEMO_STAFF_PASSWORD` → the
+  eye icon. Only people with access to the Render service can see it.
+- **The first administrator** (`demo.superadmin`, from `BOOTSTRAP_ADMIN_USERNAME`) never gets a shared password. While
+  it has none, start-up sends it a single-use activation link, valid for 72 hours (a restart does not send another
+  while one is valid). With messaging mocked, the message is stored instead of sent: Supabase → **Table Editor** →
+  `mock_outbox` → the newest row for `demo.superadmin@altbank.demo` → copy the address from `body`, open it, and
+  choose a password. If the link expires, restart the service to get a new one.
+- **Further staff** are created by an administrator under **Control Centre → Users**, with role changes approved by a
+  second administrator (maker-checker). Each new person gets their own activation link.
+- If no administrator can sign in at all (for example a new database without DEMO data), set
+  `BOOTSTRAP_ADMIN_USERNAME`, `BOOTSTRAP_ADMIN_EMAIL` and `BOOTSTRAP_ADMIN_NAME` to create one SUPER_ADMIN account,
+  which then receives an activation link. It is never used to add roles to an existing account.
+
+### 3b. Checking start-up
+
+Each start logs `[init]` lines (Render → the service → **Logs**): migrations, the Data API lockdown, DEMO staff
+passwords, each DEMO data stage, and the administrator bootstrap, ending with `[init] complete`. If an optional step
+fails, the log says `[init] INCOMPLETE: <stage>` with a short reason (never a password, key or connection string), the
+application starts anyway, and the next start resumes from the failed step without repeating or removing what is done.
+Only a database that cannot be migrated stops the start. Progress is in the `initialisation_state` table.
 
 Every later push to that branch redeploys automatically. New database migrations run on start-up, before the app takes
 traffic. The README's demo walkthrough lists the DEMO sign-ins.
@@ -161,8 +196,12 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO credit360_re
 | Variable | Default | Purpose |
 |---|---|---|
 | `PROCESS_TYPE` | `all` | `all`: API, web and worker in one container. For more capacity, run one service with `web` and another with `worker` |
-| `SEED_DEMO_DATA` | `false` (`true` in `render.yaml`) | Load baseline configuration and DEMO data on start-up; skipped once present. Never runs DEMO data in production |
-| `DATABASE_POOL_MAX` | `20` (`5` in `render.yaml`) | Connections per process. Keep the total within the Supabase pooler's limit for your compute size |
+| `SEED_DEMO_DATA` | `false` (`true` in `render.yaml`) | Load baseline configuration and DEMO data on start-up; resumes where it stopped and skips what is present. DEMO data is refused in production |
+| `DATABASE_POOL_MAX` | `5` behind the Supabase pooler, otherwise `20` | Connections per process. Keep the total within the Supabase pooler's limit for your compute size (about 15 on the smallest) |
+| `STAFF_AUTH_MODE` | `directory` (`local` in `render.yaml`) | `local`: Credit360 password + MFA (section 3a). `directory`: Active Directory (mocked here, `MOCK_AD_DEMO_PASSWORD`) |
+| `DEMO_STAFF_PASSWORD` | none | `local` only, non-production: temporary password for DEMO staff accounts without one. Refused in production |
+| `BOOTSTRAP_ADMIN_USERNAME` | none (`demo.superadmin` in `render.yaml`) | `local` only: the administrator who receives an activation link at start-up while they have no password |
+| `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_NAME` | none | Create that administrator (SUPER_ADMIN) only if no administrator can sign in |
 | `STORAGE_BACKEND` | `local` | `supabase` for Supabase Storage |
 | `SUPABASE_STORAGE_BUCKET` | `credit360-documents` | Bucket name |
 

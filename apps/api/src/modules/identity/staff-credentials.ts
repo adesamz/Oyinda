@@ -85,3 +85,32 @@ export async function changePassword(db: Db, actor: Actor, userId: string, curre
   if (!(await verifyPassword(current, u.password_hash))) throw new AppError(422, 'CURRENT_PASSWORD', 'Your current password is incorrect.');
   await storePassword(db, actor, u, next, 'change');
 }
+
+/**
+ * NON-PRODUCTION: give DEMO staff accounts that have never set a password a temporary one (DEMO_STAFF_PASSWORD), so a
+ * hosted demonstration can be signed in to. Same policy check, hashing, history and audit as any other password; MFA
+ * enrolment still happens at first sign-in. Accounts that already have a password are never touched, so a password a
+ * tester has changed is kept, and running this again changes nothing. Returns how many accounts were initialised.
+ */
+export async function initialiseDemoStaffPasswords(db: Db, actor: Actor, password: string, opts: { exclude?: string[] } = {}): Promise<number> {
+  if (env().APP_ENV === 'production') throw new Error('Demo staff passwords are never set in production');
+  if (!localStaffAuth()) throw new Error('Demo staff passwords apply only to interim staff sign-in (STAFF_AUTH_MODE=local)');
+  const policy = await staffPolicy(db);
+  const users = await q<any>(db, `SELECT id, ad_username, display_name, email FROM app_user WHERE is_demo AND status='ACTIVE' AND password_hash IS NULL AND NOT (lower(ad_username) = ANY($1::text[])) ORDER BY ad_username`, [(opts.exclude ?? []).map((x) => x.toLowerCase())]);
+  // Checked for every account before any is changed, so a password that fails for one account changes none.
+  for (const u of users) {
+    const issues = checkPassword(policy, password, [u.ad_username, u.display_name, u.email]);
+    if (issues.length) throw new Error(`DEMO_STAFF_PASSWORD does not meet the staff password policy: ${issues.join('; ')}`);
+  }
+  let n = 0;
+  for (const u of users) {
+    const hash = await hashPassword(password);
+    // Conditional on password_hash still being empty, so a concurrent start-up or a tester's own password is never overwritten.
+    const done = await q(db, `UPDATE app_user SET password_hash=$2, password_changed_at=now(), failed_login_count=0, locked_until=NULL WHERE id=$1 AND password_hash IS NULL RETURNING id`, [u.id, hash]);
+    if (!done.length) continue;
+    await q(db, 'INSERT INTO staff_password_history(user_id, password_hash) VALUES ($1,$2)', [u.id, hash]);
+    await audit(db, actor, { action: 'STAFF_PASSWORD_SET', entityType: 'app_user', entityId: u.id, metadata: { reason: 'demo_initialisation' } });
+    n++;
+  }
+  return n;
+}

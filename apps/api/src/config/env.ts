@@ -11,8 +11,9 @@ const schema = z.object({
    *  the connection is TLS with full certificate verification, whatever sslmode the URL carries. Supabase: Project
    *  Settings → Database → SSL Configuration → Download certificate. */
   DATABASE_SSL_CA: z.string().optional(),
-  /** Connections per process. Keep the total across all processes inside the database's or pooler's limit. */
-  DATABASE_POOL_MAX: z.coerce.number().int().positive().default(20),
+  /** Connections per process. Keep the total across all processes inside the database's or pooler's limit. Default:
+   *  5 behind Supabase's pooler (whose small plans allow about 15 client connections), otherwise 20. */
+  DATABASE_POOL_MAX: z.coerce.number().int().positive().optional(),
   WEB_ORIGIN: z.string().url().default('http://localhost:5173'),
   /** 32-byte base64 key used for keyed hashing (OTP, lookup hashes, CSRF). Supplied by the secrets manager. */
   HMAC_KEY: z.string().min(40),
@@ -58,11 +59,20 @@ const schema = z.object({
   STAFF_AUTH_MODE: z.enum(['directory', 'local']).default('directory'),
   /** Required to run `local` staff sign-in in production: reference of the Information Security approval / waiver. */
   STAFF_LOCAL_AUTH_APPROVAL_REF: z.string().trim().min(3).optional(),
+  /** Interim staff sign-in only: the first administrator. At start-up, while that account has never set a password,
+   *  a single-use activation link is sent to its work e-mail. If no administrator can sign in yet and the account does
+   *  not exist, it is created with BOOTSTRAP_ADMIN_EMAIL and BOOTSTRAP_ADMIN_NAME (break-glass, audited). */
+  BOOTSTRAP_ADMIN_USERNAME: z.string().trim().regex(/^[A-Za-z0-9._-]{2,100}$/).optional(),
+  BOOTSTRAP_ADMIN_EMAIL: z.string().trim().email().optional(),
+  BOOTSTRAP_ADMIN_NAME: z.string().trim().min(2).max(120).optional(),
+  /** NON-PRODUCTION, interim staff sign-in only: temporary password given to DEMO staff accounts that have never set
+   *  one. Generated per deployment and held only in the secrets store; stored in the database as a hash. */
+  DEMO_STAFF_PASSWORD: z.string().min(14).max(128).optional(),
   ALLOW_MOCK_IN_PRODUCTION: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
 });
 
-export type Env = z.infer<typeof schema>;
+export type Env = z.infer<typeof schema> & { DATABASE_POOL_MAX: number };
 
 let cached: Env | undefined;
 
@@ -72,7 +82,15 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
     const issues = parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ');
     throw new Error(`Invalid configuration: ${issues}`);
   }
-  const env = parsed.data;
+  const env = parsed.data as typeof parsed.data & { DATABASE_POOL_MAX: number };
+  env.DATABASE_POOL_MAX ??= /\.pooler\.supabase\.com(:|\/|$)/.test(env.DATABASE_URL) ? 5 : 20;
+  // A built container (NODE_ENV=production) must say what it is and where it is served from: silently falling back to
+  // development defaults has already hidden a missing setting once.
+  if (source.NODE_ENV === 'production') {
+    const unset = (['APP_ENV', 'WEB_ORIGIN'] as const).filter((k) => !source[k]);
+    if (unset.length) throw new Error(`Invalid configuration: ${unset.join(', ')} must be set explicitly in a deployed container`);
+  }
+  if (env.APP_ENV === 'production' && env.DEMO_STAFF_PASSWORD) throw new Error('DEMO_STAFF_PASSWORD must not be set in production');
   if (env.STORAGE_BACKEND === 'supabase' && (!env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY)) {
     throw new Error('STORAGE_BACKEND=supabase requires SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY');
   }

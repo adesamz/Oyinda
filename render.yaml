@@ -22,7 +22,7 @@ services:
       - key: DATABASE_SSL_CA
         sync: false
       - key: DATABASE_POOL_MAX
-        value: "5"           # per process; the API and the worker each hold a pool
+        value: "5"           # per process (the default behind the Supabase pooler); its small plans allow ~15 connections
       # Documents: a private Supabase Storage bucket, created on first use.
       - key: STORAGE_BACKEND
         value: supabase
@@ -40,6 +40,19 @@ services:
         sync: false
       - key: DATA_KEY
         sync: false
-      # Password for the DEMO staff accounts (mock directory). At least 12 characters.
+      # Staff sign in with a Credit360 password + authenticator app (until the Bank's directory is connected).
+      - key: STAFF_AUTH_MODE
+        value: local
+      # Temporary password given to each DEMO staff account that has never set one (not demo.superadmin, below).
+      # At least 14 characters with upper and lower case, a digit and a symbol, and no staff name in it. Generate it
+      # in Render ("Generate" makes one that may lack a symbol, so prefer a password manager). Read it back from this
+      # service's Environment tab; it is never logged or committed. Never set in production.
+      - key: DEMO_STAFF_PASSWORD
+        sync: false
+      # The first administrator. While this account has no password, start-up sends it a single-use activation link
+      # (Supabase Table Editor → mock_outbox while messaging is mocked). The administrator chooses their own password.
+      - key: BOOTSTRAP_ADMIN_USERNAME
+        value: demo.superadmin
+      # Mock directory password, used only with STAFF_AUTH_MODE=directory. At least 12 characters.
       - key: MOCK_AD_DEMO_PASSWORD
         sync: false

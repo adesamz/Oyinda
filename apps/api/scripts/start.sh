@@ -4,7 +4,8 @@
 #   PROCESS_TYPE=web            migrations, then the web/API server only (run the worker as a separate service)
 #   PROCESS_TYPE=worker         the background worker only
 #   SEED_DEMO_DATA=true         after migrations, load baseline configuration and, outside production, the DEMO
-#                               users and data (skipped when already present). Needs MOCK_AD_DEMO_PASSWORD.
+#                               users and data (resumes where an earlier run stopped). Needs MOCK_AD_DEMO_PASSWORD
+#                               (directory sign-in) or DEMO_STAFF_PASSWORD (STAFF_AUTH_MODE=local).
 set -e
 TSX=node_modules/.bin/tsx
 case "${PROCESS_TYPE:-all}" in
@@ -12,8 +13,9 @@ case "${PROCESS_TYPE:-all}" in
   web|all) ;;
   *) echo "Unknown PROCESS_TYPE: $PROCESS_TYPE" >&2; exit 1 ;;
 esac
-"$TSX" src/db/migrate.ts
-if [ "${SEED_DEMO_DATA:-false}" = "true" ]; then "$TSX" src/seed/seed.ts; fi
+# Migrations, optional DEMO seeding and the administrator bootstrap. Exits non-zero only if the database itself cannot
+# be prepared; incomplete optional steps are reported in the log ("[init] INCOMPLETE") and the app still starts.
+"$TSX" src/seed/init.ts
 if [ "${PROCESS_TYPE:-all}" = "all" ]; then
   # Restart the worker if it ever exits; it stops with the container.
   ( while true; do "$TSX" src/worker.ts || true; sleep 5; done ) &
