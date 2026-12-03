@@ -33,12 +33,13 @@ services:
       # The public address of this service, e.g. https://credit360.onrender.com
       - key: WEB_ORIGIN
         sync: false
-      # Encryption and signing keys: 256-bit random values generated once by Render. Copy DATA_KEY somewhere safe:
-      # without it, encrypted fields and documents cannot be read back.
+      # Encryption and signing keys: the same two values stored as GitHub secrets for the Supabase setup workflow
+      # (docs/deploy-supabase.md, step 2). Keep DATA_KEY safe: without it, encrypted fields and documents cannot be
+      # read back.
       - key: HMAC_KEY
-        generateValue: true
+        sync: false
       - key: DATA_KEY
-        generateValue: true
+        sync: false
       # Password for the DEMO staff accounts (mock directory). At least 12 characters.
       - key: MOCK_AD_DEMO_PASSWORD
         sync: false

@@ -1,0 +1,71 @@
+# Set up or update the Credit360 database on Supabase, from GitHub. Run it by hand: Actions → "Supabase database
+# setup" → Run workflow. It creates or updates the tables, locks down Supabase's Data API, optionally loads the
+# DEMO data, then runs a read-only check. Safe to run again: applied migrations and existing DEMO data are skipped.
+#
+# Needs these repository secrets (Settings → Secrets and variables → Actions). See docs/deploy-supabase.md.
+#   DATABASE_URL, DATABASE_SSL_CA, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, HMAC_KEY, DATA_KEY, MOCK_AD_DEMO_PASSWORD
+# HMAC_KEY and DATA_KEY must be the same values the hosted app uses later, or it cannot read the data.
+name: Supabase database setup
+
+on:
+  workflow_dispatch:
+    inputs:
+      load_demo_data:
+        description: Load the DEMO users and data (skipped if already present)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: supabase-setup
+  cancel-in-progress: false
+
+jobs:
+  setup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      APP_ENV: staging
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      DATABASE_SSL_CA: ${{ secrets.DATABASE_SSL_CA }}
+      DATABASE_POOL_MAX: '5'
+      STORAGE_BACKEND: supabase
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      HMAC_KEY: ${{ secrets.HMAC_KEY }}
+      DATA_KEY: ${{ secrets.DATA_KEY }}
+      MOCK_AD_DEMO_PASSWORD: ${{ secrets.MOCK_AD_DEMO_PASSWORD }}
+      LOG_LEVEL: warn
+    steps:
+      - name: Check the secrets are set
+        run: |
+          missing=""
+          for s in DATABASE_URL DATABASE_SSL_CA SUPABASE_URL SUPABASE_SERVICE_ROLE_KEY HMAC_KEY DATA_KEY MOCK_AD_DEMO_PASSWORD; do
+            [ -n "$(printenv "$s")" ] || missing="$missing $s"
+          done
+          if [ -n "$missing" ]; then echo "::error::Missing repository secrets:$missing"; exit 1; fi
+          case "$DATABASE_URL" in *pooler.supabase.com:5432*) ;; *) echo "::warning::DATABASE_URL is not a Supabase session pooler address (…pooler.supabase.com:5432)";; esac
+
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Create or update the tables and lock down the Data API
+        run: pnpm --filter @gazelle/api migrate
+
+      - name: Load baseline configuration and DEMO data
+        if: ${{ inputs.load_demo_data }}
+        run: pnpm --filter @gazelle/api seed
+
+      - name: Check the database
+        run: pnpm --filter @gazelle/api -s db:check
