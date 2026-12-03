@@ -1,0 +1,44 @@
+# Render Blueprint for a hosted DEMO of Credit360 by AltBank, with the database and document storage on Supabase.
+# Render: New → Blueprint → choose this repository. Values marked `sync: false` are asked for when the Blueprint is
+# created. Step-by-step guide: docs/deploy-supabase.md
+services:
+  - type: web
+    name: credit360
+    runtime: docker
+    plan: starter            # the free plan sleeps when idle and stops the background worker with it
+    healthCheckPath: /health/ready
+    autoDeploy: true
+    envVars:
+      - key: APP_ENV
+        value: staging       # non-production: the DEMO banner shows and mock integrations are allowed
+      - key: PROCESS_TYPE
+        value: all           # API + web + background worker in one service
+      - key: SEED_DEMO_DATA
+        value: "true"        # loads the DEMO users and data once; skipped when already present
+      # Database: Supabase → Connect → Session pooler connection string (works over IPv4).
+      - key: DATABASE_URL
+        sync: false
+      # Supabase → Project Settings → Database → SSL Configuration → Download certificate; paste its contents.
+      - key: DATABASE_SSL_CA
+        sync: false
+      - key: DATABASE_POOL_MAX
+        value: "5"           # per process; the API and the worker each hold a pool
+      # Documents: a private Supabase Storage bucket, created on first use.
+      - key: STORAGE_BACKEND
+        value: supabase
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      # The public address of this service, e.g. https://credit360.onrender.com
+      - key: WEB_ORIGIN
+        sync: false
+      # Encryption and signing keys: 256-bit random values generated once by Render. Copy DATA_KEY somewhere safe:
+      # without it, encrypted fields and documents cannot be read back.
+      - key: HMAC_KEY
+        generateValue: true
+      - key: DATA_KEY
+        generateValue: true
+      # Password for the DEMO staff accounts (mock directory). At least 12 characters.
+      - key: MOCK_AD_DEMO_PASSWORD
+        sync: false

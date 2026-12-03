@@ -49,6 +49,12 @@ Staff sign-in: Active Directory + authenticator by default. Until AD is connecte
 
 Seeded state: a ₦150m Murabaha with Credit Analysis (Manufacturing is outside the E&S sectors), a draft Ijarah, and a ₦45m APG approved by the MD (request + outstanding exposure) with a signed offer awaiting the customer.
 
+## Hosted demo (Supabase)
+
+Database and documents on Supabase (Supabase Studio is the database interface); the app runs as one container
+(`Dockerfile`) deployed from GitHub with the Render Blueprint in `render.yaml`. Step by step:
+[`docs/deploy-supabase.md`](docs/deploy-supabase.md).
+
 ## Tests
 
 ```bash

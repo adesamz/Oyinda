@@ -16,8 +16,23 @@ export type Db = pg.Pool | pg.PoolClient;
 
 let pool: pg.Pool | undefined;
 
+/**
+ * Connection settings. With DATABASE_SSL_CA the server certificate is verified against that CA (the URL's own sslmode
+ * is dropped, because node-postgres lets URL parameters override the ssl option). Without it, the URL decides.
+ */
+export function poolConfig(e: { DATABASE_URL: string; DATABASE_SSL_CA?: string; DATABASE_POOL_MAX: number }): pg.PoolConfig {
+  const base = { max: e.DATABASE_POOL_MAX, idleTimeoutMillis: 30_000, statement_timeout: 30_000 };
+  if (!e.DATABASE_SSL_CA) return { ...base, connectionString: e.DATABASE_URL };
+  const raw = e.DATABASE_SSL_CA.trim();
+  const ca = raw.startsWith('-----BEGIN') ? raw.replace(/\\n/g, '\n') : Buffer.from(raw, 'base64').toString('utf8');
+  if (!ca.includes('-----BEGIN CERTIFICATE-----')) throw new Error('DATABASE_SSL_CA is not a PEM certificate');
+  const url = new URL(e.DATABASE_URL);
+  for (const p of ['sslmode', 'ssl', 'sslcert', 'sslkey', 'sslrootcert', 'uselibpqcompat']) url.searchParams.delete(p);
+  return { ...base, connectionString: url.toString(), ssl: { ca, rejectUnauthorized: true } };
+}
+
 export function getPool(): pg.Pool {
-  pool ??= new pg.Pool({ connectionString: env().DATABASE_URL, max: 20, idleTimeoutMillis: 30_000, statement_timeout: 30_000 });
+  pool ??= new pg.Pool(poolConfig(env()));
   return pool;
 }
 

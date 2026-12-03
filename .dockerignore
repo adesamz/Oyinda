@@ -1,0 +1,13 @@
+**/node_modules
+**/dist
+**/.env
+**/.env.*
+!**/.env.example
+**/storage
+**/storage-*
+**/test-results
+**/playwright-report
+**/coverage
+deliverables
+.git
+*.log

@@ -7,6 +7,12 @@ const schema = z.object({
   PORT: z.coerce.number().int().default(4000),
   HOST: z.string().default('127.0.0.1'),
   DATABASE_URL: z.string().min(1),
+  /** CA certificate (PEM, or the PEM base64-encoded) that the database server certificate must chain to. When set,
+   *  the connection is TLS with full certificate verification, whatever sslmode the URL carries. Supabase: Project
+   *  Settings → Database → SSL Configuration → Download certificate. */
+  DATABASE_SSL_CA: z.string().optional(),
+  /** Connections per process. Keep the total across all processes inside the database's or pooler's limit. */
+  DATABASE_POOL_MAX: z.coerce.number().int().positive().default(20),
   WEB_ORIGIN: z.string().url().default('http://localhost:5173'),
   /** 32-byte base64 key used for keyed hashing (OTP, lookup hashes, CSRF). Supplied by the secrets manager. */
   HMAC_KEY: z.string().min(40),
@@ -14,6 +20,13 @@ const schema = z.object({
   DATA_KEY: z.string().min(40),
   DATA_KEY_ID: z.string().default('local-v1'),
   STORAGE_DIR: z.string().default('./storage'),
+  /** Where encrypted document objects are kept: `local` (STORAGE_DIR on disk) or `supabase` (a private Supabase
+   *  Storage bucket). Objects are encrypted before they leave the API either way. */
+  STORAGE_BACKEND: z.enum(['local', 'supabase']).default('local'),
+  SUPABASE_URL: z.string().url().optional(),
+  /** Server-side only. Never sent to the browser. */
+  SUPABASE_SERVICE_ROLE_KEY: z.string().min(20).optional(),
+  SUPABASE_STORAGE_BUCKET: z.string().regex(/^[a-z0-9][a-z0-9_-]{2,62}$/).default('credit360-documents'),
   COOKIE_SECURE: z.enum(['true', 'false']).default('true').transform((v) => v === 'true'),
   SESSION_IDLE_MINUTES: z.coerce.number().int().positive().default(15),
   SESSION_ABSOLUTE_HOURS: z.coerce.number().int().positive().default(8),
@@ -60,6 +73,9 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
     throw new Error(`Invalid configuration: ${issues}`);
   }
   const env = parsed.data;
+  if (env.STORAGE_BACKEND === 'supabase' && (!env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY)) {
+    throw new Error('STORAGE_BACKEND=supabase requires SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY');
+  }
   if (env.APP_ENV === 'production') {
     // With interim local staff sign-in the directory adapter is not used for authentication, so a mock AD_MODE is not a risk.
     const mocks = (['CBA_MODE', 'IDENTITY_MODE', 'MESSAGING_MODE', 'AD_MODE', 'BUREAU_MODE', 'RARORAC_MODE', 'AV_MODE'] as const).filter(
