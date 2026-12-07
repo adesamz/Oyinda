@@ -6,7 +6,7 @@
  *   pnpm --filter @gazelle/api docs:api --check   fail if the committed reference is out of date (used by tests)
  */
 import { readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PUBLIC_ROUTES, routeKey } from '../src/http/public-routes.js';
 
@@ -64,7 +64,7 @@ export function collect(): Route[] {
     lines.forEach((l, i) => { const m = /app\.(get|post|put|patch|delete)\(\s*'([^']+)'/.exec(l); if (m) starts.push({ i, method: m[1]!.toUpperCase(), path: m[2]! }); });
     starts.forEach((s, n) => {
       const body = lines.slice(s.i, n + 1 < starts.length ? starts[n + 1]!.i : lines.length).join('\n');
-      const rel = relative(SRC, f);
+      const rel = relative(SRC, f).split(sep).join('/');
       routes.push({ method: s.method, path: s.path, access: accessOf(body, s.method, s.path), summary: summaryAbove(lines, s.i), file: rel, line: s.i + 1, module: rel.split('/')[1] ?? rel });
     });
   }
