@@ -14,7 +14,7 @@ import { loadFacility } from '../facilities/access.js';
 import { emit } from '../notifications/service.js';
 import { setFacilityStatus } from '../workflow/engine.js';
 import { addMonths, buildSchedule } from './schedule.js';
-import { accountsWithBalances, balanceOf, ensureSettlement, postDisbursementJournal, recentEntries, SETTLEMENT } from '../ledger/service.js';
+import { accountsWithBalances, balanceOf, ensureSettlement, fundSettlement, postDisbursementJournal, recentEntries, SETTLEMENT } from '../ledger/service.js';
 
 export async function activateFacility(db: Db, actor: any, facilityId: string) {
   const f = await one<any>(db, 'SELECT f.*, c.cba_customer_id FROM facility_request f JOIN customer c ON c.id=f.customer_id WHERE f.id=$1 FOR UPDATE OF f', [facilityId]);
@@ -185,6 +185,18 @@ export async function servicingRoutes(app: FastifyInstance) {
     const accounts = await accountsWithBalances(db);
     const settlement = await recentEntries(db, SETTLEMENT);
     return ok(reply, { mode: 'VIRTUAL', accounts, settlementEntries: settlement });
+  });
+
+  /** VIRTUAL / DEMO: add funds to the settlement account used for loan disbursements. Idempotent per key. */
+  app.post('/api/ledger/funding', async (req, reply) => {
+    const s = requireStaff(req, 'disbursement.check');
+    const b = parse(z.object({ amountMinor: z.number().int().positive(), narrative: z.string().trim().min(5).max(200), idempotencyKey: z.string().min(8).max(100) }), req.body);
+    const balance = await tx(async (c) => {
+      await fundSettlement(c, b);
+      await audit(c, actorOf(req), { action: 'VIRTUAL_FUNDING_POSTED', entityType: 'ledger_account', entityId: SETTLEMENT, metadata: { amountMinor: b.amountMinor, reference: `FUND:${b.idempotencyKey}`, by: s.id } });
+      return balanceOf(c, SETTLEMENT);
+    });
+    return ok(reply, { mode: 'VIRTUAL', settlementBalanceMinor: balance }, 201);
   });
 
   /** Record a payment (from CBA reconciliation). Duplicate references are rejected (idempotent). */

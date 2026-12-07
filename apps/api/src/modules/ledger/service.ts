@@ -5,6 +5,7 @@ import { maskAccount } from '../../lib/mask.js';
 /** VIRTUAL / DEMO general ledger. Nothing here moves real money. */
 export const SETTLEMENT = 'VIRTUAL:SETTLEMENT';
 const OPENING_EQUITY = 'VIRTUAL:EQUITY:OPENING';
+const FUNDING_EQUITY = 'VIRTUAL:EQUITY:FUNDING';
 const OPENING_BALANCE_MINOR = 100_000_000_000; // ₦1bn of virtual settlement funds for demonstrations
 
 export type Leg = { account: string; side: 'DEBIT' | 'CREDIT'; amountMinor: number; counterparty?: string | null };
@@ -43,6 +44,20 @@ export async function ensureSettlement(db: Db) {
     legs: [
       { account: SETTLEMENT, side: 'DEBIT', amountMinor: OPENING_BALANCE_MINOR },
       { account: OPENING_EQUITY, side: 'CREDIT', amountMinor: OPENING_BALANCE_MINOR },
+    ],
+  });
+}
+
+/** VIRTUAL funding: adds demo money to the settlement account (the company account used for disbursements). */
+export async function fundSettlement(db: Db, input: { amountMinor: number; narrative: string; idempotencyKey: string }) {
+  await ensureSettlement(db);
+  await ensureAccount(db, FUNDING_EQUITY, 'Virtual funding received', 'EQUITY');
+  return postJournal(db, {
+    reference: `FUND:${input.idempotencyKey}`,
+    narrative: input.narrative,
+    legs: [
+      { account: SETTLEMENT, side: 'DEBIT', amountMinor: input.amountMinor },
+      { account: FUNDING_EQUITY, side: 'CREDIT', amountMinor: input.amountMinor },
     ],
   });
 }
