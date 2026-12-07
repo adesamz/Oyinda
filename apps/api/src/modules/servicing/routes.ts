@@ -14,6 +14,7 @@ import { loadFacility } from '../facilities/access.js';
 import { emit } from '../notifications/service.js';
 import { setFacilityStatus } from '../workflow/engine.js';
 import { addMonths, buildSchedule } from './schedule.js';
+import { accountsWithBalances, balanceOf, ensureSettlement, postDisbursementJournal, recentEntries, SETTLEMENT } from '../ledger/service.js';
 
 export async function activateFacility(db: Db, actor: any, facilityId: string) {
   const f = await one<any>(db, 'SELECT f.*, c.cba_customer_id FROM facility_request f JOIN customer c ON c.id=f.customer_id WHERE f.id=$1 FOR UPDATE OF f', [facilityId]);
@@ -153,6 +154,14 @@ export async function servicingRoutes(app: FastifyInstance) {
       }
       const a = await one<any>(c, 'SELECT * FROM facility_account WHERE id=$1 FOR UPDATE', [d.account_id]);
       if (d.amount_minor > a.approved_minor - a.utilised_minor) throw unprocessable('EXCEEDS_LIMIT', 'Insufficient available limit.');
+      if (integrations().cba.mode === 'MOCK') {
+        await ensureSettlement(c);
+        if ((await balanceOf(c, SETTLEMENT)) < d.amount_minor) {
+          await q(c, `UPDATE disbursement SET status='FAILED', checker_id=$2, approved_at=now(), failure_reason=$3 WHERE id=$1`, [did, s.id, 'Insufficient virtual settlement funds']);
+          await audit(c, actorOf(req), { action: 'DISBURSEMENT_FAILED', entityType: 'disbursement', entityId: did, facilityId: d.facility_id, outcome: 'FAILURE' });
+          return { status: 'FAILED' };
+        }
+      }
       let posted;
       try { posted = await integrations().cba.postDisbursement({ idempotencyKey: `dsb:${d.id}`, facilityReference: a.cba_reference, amountMinor: d.amount_minor, beneficiaryAccount: d.beneficiary_account, narrative: d.narrative }); }
       catch (e) {
@@ -160,6 +169,7 @@ export async function servicingRoutes(app: FastifyInstance) {
         await audit(c, actorOf(req), { action: 'DISBURSEMENT_FAILED', entityType: 'disbursement', entityId: did, facilityId: d.facility_id, outcome: 'FAILURE' });
         return { status: 'FAILED' };
       }
+      if (integrations().cba.mode === 'MOCK') await postDisbursementJournal(c, { id: d.id, facilityId: d.facility_id, amountMinor: d.amount_minor, beneficiaryName: d.beneficiary_name, beneficiaryAccount: d.beneficiary_account, narrative: d.narrative });
       await q(c, `UPDATE disbursement SET status='POSTED', checker_id=$2, approved_at=now(), posted_at=now(), cba_reference=$3 WHERE id=$1`, [did, s.id, posted.reference]);
       await q(c, `UPDATE facility_account SET utilised_minor=utilised_minor+$2, outstanding_minor=outstanding_minor+$2 WHERE id=$1`, [a.id, d.amount_minor]);
       await audit(c, actorOf(req), { action: 'DISBURSEMENT_POSTED', entityType: 'disbursement', entityId: did, facilityId: d.facility_id, metadata: { amountMinor: d.amount_minor, cbaReference: posted.reference, mode: integrations().cba.mode } });
@@ -167,6 +177,14 @@ export async function servicingRoutes(app: FastifyInstance) {
       return { status: 'POSTED', cbaReference: posted.reference };
     });
     return ok(reply, res);
+  });
+
+  /** VIRTUAL / DEMO ledger: account balances and the latest settlement entries. */
+  app.get('/api/ledger/accounts', async (req, reply) => {
+    requireStaff(req, 'disbursement.check');
+    const accounts = await accountsWithBalances(db);
+    const settlement = await recentEntries(db, SETTLEMENT);
+    return ok(reply, { mode: 'VIRTUAL', accounts, settlementEntries: settlement });
   });
 
   /** Record a payment (from CBA reconciliation). Duplicate references are rejected (idempotent). */
