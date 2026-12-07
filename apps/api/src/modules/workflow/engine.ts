@@ -266,6 +266,20 @@ export async function effectiveRoles(db: Db, user: StaffPrincipal) {
   return { own: new Set(user.roles), delegated: new Map(dels.map((d) => [d.role_code, d.from_user_id])) };
 }
 
+/** An approver is designated for a role when an active approval authority is assigned to them for it. */
+export async function isDesignatedApprover(db: Db, userId: string, role: string) {
+  return (await personalLimit(db, userId, role)) !== undefined;
+}
+
+/** The amount the chosen authority matrix measures against (request, or request + outstanding exposure). */
+async function approvalAuthorityAmount(db: Db, task: any) {
+  const inst = await one<any>(db, 'SELECT authority_config_id FROM workflow_instance WHERE id=$1', [task.instance_id]);
+  const facility = await one<any>(db, 'SELECT * FROM facility_request WHERE id=$1', [task.facility_id]);
+  if (!inst.authority_config_id) return amountNgnMinor(db, facility);
+  const authority = await getById<any>(db, inst.authority_config_id);
+  return (await authorityAmount(db, facility, authority.payload.amountBasis)).amount;
+}
+
 async function personalLimit(db: Db, userId: string, role: string) {
   const r = await maybe<{ limit_minor: number }>(db, `SELECT limit_minor FROM user_approval_limit WHERE user_id=$1 AND role_code=$2 AND effective_from <= now() AND (effective_to IS NULL OR effective_to > now()) ORDER BY effective_from DESC LIMIT 1`, [userId, role]);
   return r?.limit_minor;
@@ -288,12 +302,12 @@ export async function actionsFor(db: Db, user: StaffPrincipal, task: any): Promi
   }
   if (!roles.own.has(task.role_code) && !onBehalfOf) return { actions: [], onBehalfOf: null, notes: ['This task requires a role you do not hold.'] };
   if (task.assigned_user_id && task.assigned_user_id !== user.id && task.assigned_user_id !== onBehalfOf) return { actions: [], onBehalfOf: null, notes: ['This task is assigned to another officer.'] };
+  if (task.task_type === 'APPROVAL' && !(await isDesignatedApprover(db, onBehalfOf ?? user.id, task.role_code))) return { actions: [], onBehalfOf: null, notes: ['Only a designated approver for this role can decide this request.'] };
   if (task.status === 'OPEN') return { actions: ['CLAIM'], onBehalfOf, notes: ['Claim the task to work on it.'] };
   if (task.claimed_by !== user.id) return { actions: [], onBehalfOf: null, notes: ['Another officer is working on this task.'] };
   let actions: string[] = [...task.permitted_actions, 'RELEASE'];
   if (actions.includes('APPROVE')) {
-    const f = await one<any>(db, 'SELECT amount_minor, currency FROM facility_request WHERE id=$1', [task.facility_id]);
-    const amount = await amountNgnMinor(db, f);
+    const amount = await approvalAuthorityAmount(db, task);
     const lim = await personalLimit(db, onBehalfOf ?? user.id, task.role_code);
     if (lim !== undefined && lim < amount) {
       actions = actions.map((a) => (a === 'APPROVE' ? 'RECOMMEND' : a));

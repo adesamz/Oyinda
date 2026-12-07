@@ -44,7 +44,9 @@ export async function workflowRoutes(app: FastifyInstance) {
         ORDER BY t.due_at NULLS LAST`, [s.id]);
     } else if (scope === 'queue') {
       rows = await q(db, `${TASK_SELECT} WHERE t.status='OPEN' AND t.task_type <> 'COMMITTEE' AND t.role_code = ANY($1) AND (t.assigned_user_id IS NULL OR t.assigned_user_id=$2)
-        AND (NOT (t.role_code = ANY($3)) OR c.business_unit_code IS NOT DISTINCT FROM $4) ORDER BY t.due_at NULLS LAST`, [allRoles, s.id, BUSINESS_ROLES, s.businessUnit]);
+        AND (NOT (t.role_code = ANY($3)) OR c.business_unit_code IS NOT DISTINCT FROM $4)
+        AND (t.task_type <> 'APPROVAL' OR EXISTS (SELECT 1 FROM user_approval_limit ual WHERE ual.user_id=$2 AND ual.role_code=t.role_code AND ual.effective_from <= now() AND (ual.effective_to IS NULL OR ual.effective_to > now())))
+        ORDER BY t.due_at NULLS LAST`, [allRoles, s.id, BUSINESS_ROLES, s.businessUnit]);
     } else {
       rows = await q(db, `${TASK_SELECT} WHERE t.completed_by=$1 ORDER BY t.completed_at DESC LIMIT 100`, [s.id]);
     }

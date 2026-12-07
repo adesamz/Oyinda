@@ -50,7 +50,8 @@ export function facilitySummary(f: any) {
 
 /** Who currently has the application, and what happens next — in customer-safe language. */
 async function customerProgress(db: ReturnType<typeof getPool>, f: any) {
-  const stage = await maybe<any>(db, `SELECT stage_key, stage_name FROM workflow_task WHERE facility_id=$1 AND status IN ('OPEN','CLAIMED') ORDER BY created_at LIMIT 1`, [f.id]);
+  const stage = await maybe<any>(db, `SELECT stage_key, stage_name, task_type FROM workflow_task WHERE facility_id=$1 AND status IN ('OPEN','CLAIMED') ORDER BY created_at LIMIT 1`, [f.id]);
+  if (f.status === 'IN_REVIEW' && stage && ['APPROVAL', 'COMMITTEE'].includes(stage.task_type)) return { currentlyWith: 'Approving authority', nextStep: 'Pending approval. A designated approver has not yet decided this request.' };
   const map: Record<string, [string, string]> = {
     DRAFT: ['You', 'Complete each section and submit your request.'],
     RETURNED: ['You', 'Review the items flagged by the Bank, update them, and resubmit.'],
