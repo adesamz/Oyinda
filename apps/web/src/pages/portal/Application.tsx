@@ -21,7 +21,7 @@ const STEP_HELP: Record<string, string> = {
   DOCUMENTS: 'Supporting documents required for this request.',
   REVIEW: 'Check everything and submit to your relationship manager.',
 };
-const FORM_KEYS = ['currency', 'amount', 'tenorMonths', 'purpose', 'paymentStructure', 'paymentFrequency', 'sourceOfPayment', 'supplierName', 'underlyingAsset', 'projectDetails', 'proposedSecurity'];
+const FORM_KEYS = ['currency', 'amount', 'tenorMonths', 'purpose', 'paymentStructure', 'paymentFrequency', 'sourceOfPayment', 'supplierName', 'supplierAccount', 'underlyingAsset', 'projectDetails', 'proposedSecurity'];
 
 export default function Application() {
   const { id } = useParams();
@@ -41,7 +41,7 @@ export default function Application() {
     if (!q.data || v) return;
     const f = q.data.facility;
     rowVersion.current = f.rowVersion;
-    setV({ currency: f.currency, amount: majorInput(f.amountMinor), tenorMonths: f.tenorMonths ?? '', purpose: f.purpose ?? '', paymentStructure: f.paymentStructure ?? '', paymentFrequency: f.paymentFrequency ?? '', sourceOfPayment: f.sourceOfPayment ?? '', supplierName: f.supplierName ?? '', underlyingAsset: f.underlyingAsset ?? '', projectDetails: f.projectDetails ?? '', proposedSecurity: f.proposedSecurity ?? '', productFields: f.productFields ?? {} });
+    setV({ currency: f.currency, amount: majorInput(f.amountMinor), tenorMonths: f.tenorMonths ?? '', purpose: f.purpose ?? '', paymentStructure: f.paymentStructure ?? '', paymentFrequency: f.paymentFrequency ?? '', sourceOfPayment: f.sourceOfPayment ?? '', supplierName: f.supplierName ?? '', supplierAccount: f.supplierAccount ?? '', underlyingAsset: f.underlyingAsset ?? '', projectDetails: f.projectDetails ?? '', proposedSecurity: f.proposedSecurity ?? '', productFields: f.productFields ?? {} });
     // New requests open on identity verification only while a required promoter is still unverified.
     const identityPending = (q.data.steps ?? []).some((x: any) => x.key === 'IDENTITY' && x.issues > 0);
     setStep(f.status === 'RETURNED' ? 'REVIEW' : f.currentStep === 'PRODUCT' ? (identityPending ? 'IDENTITY' : 'DETAILS') : f.currentStep);

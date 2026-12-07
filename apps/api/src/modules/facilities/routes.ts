@@ -32,12 +32,13 @@ const patchSchema = z.object({
   paymentFrequency: z.enum(['MONTHLY', 'QUARTERLY', 'SEMI_ANNUAL', 'ANNUAL', 'BULLET']).nullable().optional(),
   sourceOfPayment: z.string().trim().max(2000).nullable().optional(),
   supplierName: z.string().trim().max(300).nullable().optional(),
+  supplierAccount: z.string().regex(/^[0-9]{10}$/).nullable().optional(),
   underlyingAsset: z.string().trim().max(2000).nullable().optional(),
   projectDetails: z.string().trim().max(4000).nullable().optional(),
   proposedSecurity: z.string().trim().max(2000).nullable().optional(),
   productFields: z.record(z.string().max(60), z.union([z.string().max(5000), z.number(), z.boolean(), z.null()])).optional(),
 });
-const COLS: Record<string, string> = { currency: 'currency', amountMinor: 'amount_minor', tenorMonths: 'tenor_months', purpose: 'purpose', paymentStructure: 'payment_structure', paymentFrequency: 'payment_frequency', sourceOfPayment: 'source_of_payment', supplierName: 'supplier_name', underlyingAsset: 'underlying_asset', projectDetails: 'project_details', proposedSecurity: 'proposed_security' };
+const COLS: Record<string, string> = { currency: 'currency', amountMinor: 'amount_minor', tenorMonths: 'tenor_months', purpose: 'purpose', paymentStructure: 'payment_structure', paymentFrequency: 'payment_frequency', sourceOfPayment: 'source_of_payment', supplierName: 'supplier_name', supplierAccount: 'supplier_account', underlyingAsset: 'underlying_asset', projectDetails: 'project_details', proposedSecurity: 'proposed_security' };
 
 export function facilitySummary(f: any) {
   return {
@@ -144,7 +145,7 @@ export async function facilityRoutes(app: FastifyInstance) {
       FROM facility_status_history h LEFT JOIN app_user u ON u.id=h.actor_id LEFT JOIN customer_user cu ON cu.id=h.actor_id WHERE h.facility_id=$1 ORDER BY h.created_at`, [f.id]);
     const issues = EDITABLE.has(f.status) ? [...validateFacility(product.payload, f), ...(await identityIssues(db, f.customer_id))] : [];
     return ok(reply, {
-      facility: { ...facilitySummary({ ...f, product_name: product.payload.name }), purpose: f.purpose, paymentStructure: f.payment_structure, paymentFrequency: f.payment_frequency, sourceOfPayment: f.source_of_payment, supplierName: f.supplier_name, underlyingAsset: f.underlying_asset, projectDetails: f.project_details, proposedSecurity: f.proposed_security, productFields: f.product_fields },
+      facility: { ...facilitySummary({ ...f, product_name: product.payload.name }), purpose: f.purpose, paymentStructure: f.payment_structure, paymentFrequency: f.payment_frequency, sourceOfPayment: f.source_of_payment, supplierName: f.supplier_name, supplierAccount: f.supplier_account, underlyingAsset: f.underlying_asset, projectDetails: f.project_details, proposedSecurity: f.proposed_security, productFields: f.product_fields },
       product: { configId: product.id, version: product.version, ...product.payload },
       steps: APPLICATION_STEPS.map((s) => ({ ...s, completed: f.completed_steps.includes(s.key), issues: issues.filter((i) => i.step === s.key).length })),
       issues,

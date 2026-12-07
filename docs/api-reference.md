@@ -149,15 +149,15 @@ _Generated from the route source by `pnpm --filter @gazelle/api docs:api`; a tes
 
 | Method | Path | Access | Purpose | Source |
 | --- | --- | --- | --- | --- |
-| GET | `/api/facilities` | Staff + MFA | — | `modules/facilities/routes.ts:112` |
-| POST | `/api/facilities` | Staff + MFA · `facility.initiate` | — | `modules/facilities/routes.ts:85` |
-| GET | `/api/facilities/:id` | Owning customer, or staff with access to the facility | — | `modules/facilities/routes.ts:134` |
-| PATCH | `/api/facilities/:id` | Staff + MFA · `facility.initiate` | — | `modules/facilities/routes.ts:161` |
-| POST | `/api/facilities/:id/eligibility` | Owning customer, or staff with access to the facility | — | `modules/facilities/routes.ts:205` |
-| POST | `/api/facilities/:id/rework/:itemId/respond` | Owning customer, or staff with access to the facility | — | `modules/facilities/routes.ts:275` |
-| POST | `/api/facilities/:id/submit` | Staff + MFA · `facility.initiate` | — | `modules/facilities/routes.ts:217` |
-| POST | `/api/facilities/:id/withdraw` | Owning customer, or staff with access to the facility | — | `modules/facilities/routes.ts:259` |
-| GET | `/api/products` | Staff + MFA | — | `modules/facilities/routes.ts:77` |
+| GET | `/api/facilities` | Staff + MFA | — | `modules/facilities/routes.ts:113` |
+| POST | `/api/facilities` | Staff + MFA · `facility.initiate` | — | `modules/facilities/routes.ts:86` |
+| GET | `/api/facilities/:id` | Owning customer, or staff with access to the facility | — | `modules/facilities/routes.ts:135` |
+| PATCH | `/api/facilities/:id` | Staff + MFA · `facility.initiate` | — | `modules/facilities/routes.ts:162` |
+| POST | `/api/facilities/:id/eligibility` | Owning customer, or staff with access to the facility | — | `modules/facilities/routes.ts:206` |
+| POST | `/api/facilities/:id/rework/:itemId/respond` | Owning customer, or staff with access to the facility | — | `modules/facilities/routes.ts:276` |
+| POST | `/api/facilities/:id/submit` | Staff + MFA · `facility.initiate` | — | `modules/facilities/routes.ts:218` |
+| POST | `/api/facilities/:id/withdraw` | Owning customer, or staff with access to the facility | — | `modules/facilities/routes.ts:260` |
+| GET | `/api/products` | Staff + MFA | — | `modules/facilities/routes.ts:78` |
 
 ## identity
 
@@ -249,15 +249,15 @@ _Generated from the route source by `pnpm --filter @gazelle/api docs:api`; a tes
 
 | Method | Path | Access | Purpose | Source |
 | --- | --- | --- | --- | --- |
-| POST | `/api/disbursements/:did/decide` | Staff + MFA · `disbursement.check` | — | `modules/servicing/routes.ts:139` |
+| POST | `/api/disbursements/:did/decide` | Staff + MFA · `disbursement.check` | — | `modules/servicing/routes.ts:140` |
 | GET | `/api/facilities/:id/account` | Owning customer, or staff with access to the facility | — | `modules/servicing/routes.ts:104` |
 | POST | `/api/facilities/:id/activate` | Staff + MFA · `facility.activate` | — | `modules/servicing/routes.ts:97` |
-| POST | `/api/facilities/:id/disbursements` | Staff + MFA · `disbursement.make` | — | `modules/servicing/routes.ts:121` |
-| POST | `/api/facility-accounts/:aid/payments` | Staff + MFA · `monitoring.manage` | Record a payment (from CBA reconciliation). Duplicate references are rejected (idempotent). | `modules/servicing/routes.ts:203` |
-| GET | `/api/ledger/accounts` | Staff + MFA · `disbursement.check` | VIRTUAL / DEMO ledger: account balances and the latest settlement entries. | `modules/servicing/routes.ts:183` |
-| POST | `/api/ledger/funding` | Staff + MFA · `disbursement.check` | VIRTUAL / DEMO: add funds to the settlement account used for loan disbursements. Idempotent per key. | `modules/servicing/routes.ts:191` |
-| GET | `/api/monitoring` | Staff + MFA | — | `modules/servicing/routes.ts:232` |
-| POST | `/api/monitoring/:mid/resolve` | Staff + MFA · `monitoring.manage` | — | `modules/servicing/routes.ts:241` |
+| POST | `/api/facilities/:id/disbursements` | Staff + MFA · `disbursement.make` | — | `modules/servicing/routes.ts:122` |
+| POST | `/api/facility-accounts/:aid/payments` | Staff + MFA · `monitoring.manage` | Record a payment (from CBA reconciliation). Duplicate references are rejected (idempotent). | `modules/servicing/routes.ts:204` |
+| GET | `/api/ledger/accounts` | Staff + MFA · `disbursement.check` | VIRTUAL / DEMO ledger: account balances and the latest settlement entries. | `modules/servicing/routes.ts:184` |
+| POST | `/api/ledger/funding` | Staff + MFA · `disbursement.check` | VIRTUAL / DEMO: add funds to the settlement account used for loan disbursements. Idempotent per key. | `modules/servicing/routes.ts:192` |
+| GET | `/api/monitoring` | Staff + MFA | — | `modules/servicing/routes.ts:233` |
+| POST | `/api/monitoring/:mid/resolve` | Staff + MFA · `monitoring.manage` | — | `modules/servicing/routes.ts:242` |
 
 ## threads
 

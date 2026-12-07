@@ -19,7 +19,7 @@ export function OfferTab({ id, status }: { id: string; status: string }) {
       const live = offers.find((o: any) => ['PENDING_CHECK', 'PENDING_SIGNOFF', 'ISSUED', 'NEGOTIATING'].includes(o.status));
       return (
         <div className="stack">
-          {status === 'APPROVED' && !live && can('offer.make') && <Alert tone="info" title="Offer letter needed">The facility is approved. Prepare the offer letter from the approved template; a second officer must check it before it is issued. <div style={{ marginTop: 8 }}><Button variant="primary" onClick={() => prepare.run()} loading={prepare.loading}>Prepare offer letter</Button></div></Alert>}
+          {status === 'APPROVED' && !live && can('offer.make') && <Alert tone="info" title="Offer letter needed">The facility is approved. Prepare the offer letter from the approved template; a second officer must check it before it is issued. <div style={{ marginTop: 8 }}><Button variant="primary" onClick={() => prepare.run()} loading={prepare.loading}>Generate offer</Button></div></Alert>}
           <ErrorAlert error={prepare.error ?? check.error ?? sign.error} />
           {negotiations.filter((n: any) => n.status === 'OPEN').map((n: any) => (
             <Alert key={n.id} tone="warn" title="Customer negotiation request">
@@ -176,7 +176,7 @@ export function AccountTab({ id, status }: { id: string; status: string }) {
           <Panel title="Monitoring" flush>
             {!a.monitoring?.length ? <Empty title="No monitoring items" /> : <div className="table-wrap"><table className="data"><tbody>{a.monitoring.map((m: any) => <tr key={m.id}><td><span className={`sev ${m.severity === 'CRITICAL' ? 'HIGH' : m.severity === 'WARNING' ? 'MEDIUM' : 'LOW'}`}>{m.severity}</span></td><td className="small"><strong>{humanize(m.kind)}</strong> · due {date(m.dueDate)}<div>{m.detail}</div>{m.resolutionNote && <div className="xs muted">Resolved: {m.resolutionNote}</div>}</td><td><Status value={m.status} /></td><td className="num">{m.status === 'OPEN' && can('monitoring.manage') && <Button size="sm" onClick={() => resolve.run(m.id)}>Resolve</Button>}</td></tr>)}</tbody></table></div>}
           </Panel>
-          {disb && <DisbursementDrawer id={id} available={a.availableMinor} currency={a.currency} onClose={() => setDisb(false)} onDone={async () => { setDisb(false); await refresh(); }} />}
+          {disb && <DisbursementDrawer id={id} available={a.availableMinor} currency={a.currency} vendor={a.vendor} onClose={() => setDisb(false)} onDone={async () => { setDisb(false); await refresh(); }} />}
           {pay && <PaymentDrawer accountId={a.id} currency={a.currency} onClose={() => setPay(false)} onDone={async () => { setPay(false); await refresh(); }} />}
         </div>
       );
@@ -184,8 +184,8 @@ export function AccountTab({ id, status }: { id: string; status: string }) {
   );
 }
 
-function DisbursementDrawer({ id, available, currency, onClose, onDone }: { id: string; available: number; currency: string; onClose: () => void; onDone: () => void }) {
-  const [v, setV] = useState({ amount: '', beneficiaryAccount: '', beneficiaryName: '', narrative: '' });
+function DisbursementDrawer({ id, available, currency, vendor, onClose, onDone }: { id: string; available: number; currency: string; vendor?: { name: string | null; account: string | null }; onClose: () => void; onDone: () => void }) {
+  const [v, setV] = useState({ amount: '', beneficiaryAccount: vendor?.account ?? '', beneficiaryName: vendor?.name ?? '', narrative: '' });
   const key = useMemo(() => idem(), []); // stable key: a double click cannot create two disbursements
   const go = useAction(async () => { await api.post(`/api/facilities/${id}/disbursements`, { amountMinor: toMinor(v.amount), beneficiaryAccount: v.beneficiaryAccount, beneficiaryName: v.beneficiaryName, narrative: v.narrative, idempotencyKey: key }); onDone(); });
   const amt = toMinor(v.amount);

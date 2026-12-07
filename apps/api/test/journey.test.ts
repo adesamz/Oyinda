@@ -4,6 +4,7 @@ import { q } from '../src/db/pool.js';
 import { verifyAuditChain } from '../src/modules/audit/audit.js';
 import { slaSweep } from '../src/modules/workflow/sweep.js';
 import { monitoringSweep } from '../src/modules/servicing/routes.js';
+import { balanceOf, ensureSettlement, SETTLEMENT } from '../src/modules/ledger/service.js';
 
 let app: Awaited<ReturnType<typeof getApp>>;
 let abc: Client; let customerId: string;
@@ -223,8 +224,13 @@ describe('Phase 77 — end-to-end Murabaha journey for ABC Manufacturing Ltd', (
     expect(d1.body.data.id).toBe(d2.body.data.id);
     expect((await staff.creditops!.post(`/api/facilities/${facilityId}/disbursements`, { ...body, amountMinor: 60_000_000_00, idempotencyKey: idem() })).body.error.code).toBe('EXCEEDS_LIMIT');
     expect((await staff.creditops!.post(`/api/disbursements/${d1.body.data.id}/decide`, { decision: 'APPROVE' })).status).toBe(403);
+    await ensureSettlement(db());
+    const settlementBefore = await balanceOf(db(), SETTLEMENT);
     const ok = await staff.creditops2!.post(`/api/disbursements/${d1.body.data.id}/decide`, { decision: 'APPROVE' });
     expect(ok.body.data.status).toBe('POSTED');
+    expect(await balanceOf(db(), SETTLEMENT)).toBe(settlementBefore - 100_000_000_00);
+    const journals = await q<any>(db(), 'SELECT reference FROM ledger_journal WHERE disbursement_id=$1', [d1.body.data.id]);
+    expect(journals.map((j: any) => j.reference)).toEqual([`DSB:${d1.body.data.id}`]);
     const acct = (await abc.get(`/api/facilities/${facilityId}/account`)).body.data;
     expect(acct.utilisedMinor).toBe(100_000_000_00);
     expect(acct.schedule).toHaveLength(36);

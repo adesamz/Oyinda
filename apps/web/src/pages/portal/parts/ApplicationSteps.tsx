@@ -30,6 +30,7 @@ export function ProductStep({ v, set, setField, product, error }: { v: any; set:
       {(product.requiresSupplier || product.requiresAsset || product.requiresProject) && (
         <div className="grid cols-2">
           {product.requiresSupplier && <TextInput label="Supplier / vendor" required value={v.supplierName} onChange={(e) => set('supplierName', e.target.value)} error={fieldError(error, 'supplierName')} />}
+          {product.requiresSupplier && <TextInput label="Vendor account number (NUBAN)" inputMode="numeric" maxLength={10} hint="The 10-digit account the loan is paid to." value={v.supplierAccount} onChange={(e) => set('supplierAccount', e.target.value.replace(/\D/g, ''))} error={fieldError(error, 'supplierAccount')} />}
           {product.requiresAsset && <TextInput label="Underlying asset or goods" required value={v.underlyingAsset} onChange={(e) => set('underlyingAsset', e.target.value)} error={fieldError(error, 'underlyingAsset')} />}
           {product.requiresProject && <div style={{ gridColumn: '1 / -1' }}><TextArea label="Project details" required value={v.projectDetails} onChange={(e) => set('projectDetails', e.target.value)} error={fieldError(error, 'projectDetails')} /></div>}
         </div>

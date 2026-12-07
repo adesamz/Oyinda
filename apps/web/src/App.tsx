@@ -44,6 +44,7 @@ export default function App() {
         <Route path="reports/exports" element={L(() => import('./pages/work/Exports'))} />
         <Route path="delegations" element={L(() => import('./pages/work/Delegations'))} />
         <Route path="identity-reviews" element={L(() => import('./pages/work/IdentityReviews'))} />
+        <Route path="ledger" element={L(() => import('./pages/work/Ledger'))} />
         <Route path="notifications" element={<NotificationsPage />} />
         <Route path="security" element={<SessionsPage />} />
       </Route>

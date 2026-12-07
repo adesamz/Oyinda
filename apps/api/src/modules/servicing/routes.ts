@@ -114,6 +114,7 @@ export async function servicingRoutes(app: FastifyInstance) {
       id: a.id, status: a.status, currency: a.currency, approvedMinor: a.approved_minor, utilisedMinor: a.utilised_minor, outstandingMinor: a.outstanding_minor, availableMinor: a.approved_minor - a.utilised_minor,
       profitRatePct: a.profit_rate_pct, tenorMonths: a.tenor_months, startDate: a.start_date, maturityDate: a.maturity_date, nextReviewDate: a.next_review_date, ...(cust ? {} : { cbaReference: a.cba_reference, cbaMode: a.cba_mode }),
       schedule, payments, monitoring,
+      vendor: { name: f.supplier_name ?? null, account: f.supplier_account ?? null },
       disbursements: disb.map((d) => ({ id: d.id, amount: formatMoney(d.amount_minor, a.currency), amountMinor: d.amount_minor, beneficiary: `${d.beneficiary_name} ${maskAccount(d.beneficiary_account)}`, narrative: d.narrative, status: d.status, requestedAt: d.requested_at, postedAt: d.posted_at, ...(cust ? {} : { maker: d.maker, checker: d.checker, cbaReference: d.cba_reference, failureReason: d.failure_reason }) })),
     });
   });
