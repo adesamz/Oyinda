@@ -42,7 +42,7 @@ Two ways. 2a gives the schema and configuration only; 2b also loads the DEMO dat
 1. Open [`deploy/supabase-setup.sql`](../deploy/supabase-setup.sql) on GitHub and click **Raw**, or **Download raw
    file**. Select all and copy.
 2. In Supabase, open **SQL Editor → New query**, paste, and click **Run**.
-3. It takes a few seconds and creates the 89 tables, the baseline configuration (roles, permissions, products,
+3. It takes a few seconds and creates the 93 tables, the baseline configuration (roles, permissions, products,
    workflow and approval rules, notification templates, with their audit trail), and the Data API lockdown. If any
    statement fails, nothing is changed. Running it a second time stops with "Credit360 is already set up".
 
@@ -80,7 +80,7 @@ is hosted anywhere.
 3. **Run it.** Open the **Actions** tab → **Supabase database setup** (left-hand list) → **Run workflow** → keep
    **Load the DEMO users and data** ticked → **Run workflow**. It takes about three minutes.
 4. **Read the result.** Open the run, then the **Check the database** step. A good result ends with
-   `All checks passed.` and shows 89 tables, 89 with row-level security, 0 Data API grants, 32 staff users, 1 customer,
+   `All checks passed.` and shows 93 tables, 93 with row-level security, 0 Data API grants, 32 staff users, 1 customer,
    3 facility requests, 30 documents, and a private storage bucket. If a step fails, its log says which secret or
    setting is wrong; no secret values are printed.
 

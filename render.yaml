@@ -1,58 +1,128 @@
-# Render Blueprint for a hosted DEMO of Credit360 by AltBank, with the database and document storage on Supabase.
-# Render: New → Blueprint → choose this repository. Values marked `sync: false` are asked for when the Blueprint is
-# created. Step-by-step guide: docs/deploy-supabase.md
+# Render Blueprint: Credit360 STAGING with the web app on Vercel, the API and the background worker on Render, and the
+# database and document storage on Supabase.  Guide: docs/deploy-staging-vercel.md
+#
+#   Browser ─▶ Vercel (web app; /api/* and /health/* rewritten) ─▶ credit360-staging-api ─▶ Supabase Postgres + Storage
+#                                                                   credit360-staging-worker ─▶ Supabase Postgres + Storage
+#
+# Values marked `sync: false` are asked for once, on the API service, when the Blueprint is created. The worker reads
+# the same values from the API service (fromService), so the two can never hold different keys.
+# The single-container layout (API + web + worker in one service) is still available: PROCESS_TYPE=all and leave
+# SERVE_WEB_APP unset. See docs/deploy-supabase.md.
 services:
   - type: web
-    name: credit360
+    name: credit360-staging-api
     runtime: docker
-    plan: starter            # the free plan sleeps when idle and stops the background worker with it
+    region: frankfurt         # put the Supabase project in eu-central-1 (Frankfurt) too
+    plan: starter             # the free plan sleeps when idle; the first request after a sleep can time out
     healthCheckPath: /health/ready
     autoDeploy: true
     envVars:
       - key: APP_ENV
-        value: staging       # non-production: the DEMO banner shows and mock integrations are allowed
+        value: staging        # non-production: DEMO banner on, mock integrations allowed
       - key: PROCESS_TYPE
-        value: all           # API + web + background worker in one service
+        value: web            # migrations + DEMO seeding + API; the worker is its own service below
+      - key: SERVE_WEB_APP
+        value: "false"        # the web app is served by Vercel; this address is API only
       - key: SEED_DEMO_DATA
-        value: "true"        # loads the DEMO users and data once; skipped when already present
-      # Database: Supabase → Connect → Session pooler connection string (works over IPv4).
+        value: "true"         # DEMO users and data, once; skipped when present
+      # The Vercel address of the web app, exactly as the browser shows it, no trailing slash, e.g.
+      # https://credit360-staging.vercel.app. Used for the CSRF origin check and in activation / invitation links.
+      - key: WEB_ORIGIN
+        sync: false
+      # Supabase → Connect → Session pooler (port 5432). Never the transaction pooler (6543): the worker uses
+      # session-level advisory locks.
       - key: DATABASE_URL
         sync: false
-      # Supabase → Project Settings → Database → SSL Configuration → Download certificate; paste its contents.
+      # Supabase → Project Settings → Database → SSL Configuration → Download certificate; paste its whole contents.
       - key: DATABASE_SSL_CA
         sync: false
       - key: DATABASE_POOL_MAX
-        value: "5"           # per process (the default behind the Supabase pooler); its small plans allow ~15 connections
-      # Documents: a private Supabase Storage bucket, created on first use.
+        value: "5"            # API 5 + worker 5 = 10, inside the smallest Supabase pooler limit (~15)
       - key: STORAGE_BACKEND
         value: supabase
       - key: SUPABASE_URL
         sync: false
       - key: SUPABASE_SERVICE_ROLE_KEY
-        sync: false
-      # The public address of this service, e.g. https://credit360.onrender.com
-      - key: WEB_ORIGIN
-        sync: false
-      # Encryption and signing keys: the same two values stored as GitHub secrets for the Supabase setup workflow
-      # (docs/deploy-supabase.md, step 2). Keep DATA_KEY safe: without it, encrypted fields and documents cannot be
-      # read back.
+        sync: false           # server side only; never in Vercel, never in the browser
+      # 32 random bytes, base64 (openssl rand -base64 32), each. Keep DATA_KEY safe: without it, encrypted fields and
+      # documents cannot be read back. New values for staging; never production's.
       - key: HMAC_KEY
         sync: false
       - key: DATA_KEY
         sync: false
-      # Staff sign in with a Credit360 password + authenticator app (until the Bank's directory is connected).
-      - key: STAFF_AUTH_MODE
+      # Integrations: all mocked on staging (the live adapters are not provisioned yet).
+      - key: CBA_MODE
+        value: mock
+      - key: IDENTITY_MODE
+        value: mock
+      - key: MESSAGING_MODE
+        value: mock
+      - key: AD_MODE
+        value: mock
+      - key: BUREAU_MODE
+        value: mock
+      - key: RARORAC_MODE
+        value: mock
+      - key: AV_MODE
+        value: mock
+      - key: AI_MODE
         value: local
-      # Temporary password given to each DEMO staff account that has never set one (not demo.superadmin, below).
-      # At least 14 characters with upper and lower case, a digit and a symbol, and no staff name in it. Generate it
-      # in Render ("Generate" makes one that may lack a symbol, so prefer a password manager). Read it back from this
-      # service's Environment tab; it is never logged or committed. Never set in production.
+      - key: STAFF_AUTH_MODE
+        value: local          # Credit360 password + authenticator app
+      # Temporary password for DEMO staff accounts that have never set one. 14+ characters, upper, lower, digit,
+      # symbol, no staff name. Make it in a password manager. Never set in production.
       - key: DEMO_STAFF_PASSWORD
         sync: false
-      # The first administrator. While this account has no password, start-up sends it a single-use activation link
-      # (Supabase Table Editor → mock_outbox while messaging is mocked). The administrator chooses their own password.
       - key: BOOTSTRAP_ADMIN_USERNAME
         value: demo.superadmin
-      # Mock directory password, used only with STAFF_AUTH_MODE=directory. At least 12 characters.
+      # Mock directory password, only used with STAFF_AUTH_MODE=directory. 12+ characters.
       - key: MOCK_AD_DEMO_PASSWORD
         sync: false
+
+  - type: worker
+    name: credit360-staging-worker
+    runtime: docker
+    region: frankfurt
+    plan: starter             # background workers have no free plan
+    autoDeploy: true
+    envVars:
+      - key: APP_ENV
+        value: staging
+      - key: PROCESS_TYPE
+        value: worker         # job queue + SLA, monitoring and document-expiry sweeps; no migrations, no HTTP
+      - key: DATABASE_POOL_MAX
+        value: "5"
+      - key: STORAGE_BACKEND
+        value: supabase
+      - key: CBA_MODE
+        value: mock
+      - key: IDENTITY_MODE
+        value: mock
+      - key: MESSAGING_MODE
+        value: mock
+      - key: AD_MODE
+        value: mock
+      - key: BUREAU_MODE
+        value: mock
+      - key: RARORAC_MODE
+        value: mock
+      - key: AV_MODE
+        value: mock
+      - key: AI_MODE
+        value: local
+      - key: STAFF_AUTH_MODE
+        value: local
+      - key: WEB_ORIGIN
+        fromService: { type: web, name: credit360-staging-api, envVarKey: WEB_ORIGIN }
+      - key: DATABASE_URL
+        fromService: { type: web, name: credit360-staging-api, envVarKey: DATABASE_URL }
+      - key: DATABASE_SSL_CA
+        fromService: { type: web, name: credit360-staging-api, envVarKey: DATABASE_SSL_CA }
+      - key: SUPABASE_URL
+        fromService: { type: web, name: credit360-staging-api, envVarKey: SUPABASE_URL }
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        fromService: { type: web, name: credit360-staging-api, envVarKey: SUPABASE_SERVICE_ROLE_KEY }
+      - key: HMAC_KEY
+        fromService: { type: web, name: credit360-staging-api, envVarKey: HMAC_KEY }
+      - key: DATA_KEY
+        fromService: { type: web, name: credit360-staging-api, envVarKey: DATA_KEY }

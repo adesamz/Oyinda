@@ -146,14 +146,16 @@ export async function buildApp(opts: { logger?: boolean } = {}): Promise<Fastify
     return reply.status(500).send({ error: { code: 'INTERNAL', message: 'Something went wrong on our side. Please try again. If it persists, quote this reference.', requestId: req.id } });
   });
 
-  if (!process.env.WEB_DIST_DIR) app.setNotFoundHandler((req, reply) => reply.status(404).send({ error: { code: 'NOT_FOUND', message: 'Not found.', requestId: req.id } }));
+  // Production: serve the built web app from the same origin, under the same security headers. SERVE_WEB_APP=false
+  // turns this off when the web app is hosted elsewhere (e.g. Vercel, proxying /api and /health to this service), so
+  // this service's own address is an API only and not a second copy of the app on another origin.
+  const webDist = process.env.SERVE_WEB_APP === 'false' ? undefined : process.env.WEB_DIST_DIR;
+  if (!webDist) app.setNotFoundHandler((req, reply) => reply.status(404).send({ error: { code: 'NOT_FOUND', message: 'Not found.', requestId: req.id } }));
 
   app.get('/api/meta', async () => ({ data: { product: 'Credit360 by AltBank', environment: e.APP_ENV, integrationModes: integrationModes(e), nonProduction: e.APP_ENV !== 'production', staffAuthMode: env().STAFF_AUTH_MODE } }));
 
   await registerRoutes(app);
 
-  // Production: serve the built web app from the same origin, under the same security headers.
-  const webDist = process.env.WEB_DIST_DIR;
   if (webDist) {
     const { default: fastifyStatic } = await import('@fastify/static');
     const { resolve } = await import('node:path');

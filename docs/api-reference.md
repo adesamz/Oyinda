@@ -119,7 +119,7 @@ _Generated from the route source by `pnpm --filter @gazelle/api docs:api`; a tes
 
 | Method | Path | Access | Purpose | Source |
 | --- | --- | --- | --- | --- |
-| GET | `/api/meta` | Public · no session (own challenge / rate limits) | — | `http/app.ts:151` |
+| GET | `/api/meta` | Public · no session (own challenge / rate limits) | — | `http/app.ts:155` |
 
 ## docgen
 

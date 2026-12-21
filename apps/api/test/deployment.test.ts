@@ -155,3 +155,51 @@ describe('Supabase setup script (deploy/supabase-setup.sql)', () => {
     expect(script).not.toMatch(/^\\/m); // no psql meta-commands: the Supabase SQL Editor is not psql
   });
 });
+
+describe('split hosting (web app on Vercel, API on Render)', () => {
+  const build = async (vars: Record<string, string | undefined>) => {
+    const saved = { WEB_DIST_DIR: process.env.WEB_DIST_DIR, SERVE_WEB_APP: process.env.SERVE_WEB_APP };
+    Object.assign(process.env, vars);
+    for (const [k, v] of Object.entries(vars)) if (v === undefined) delete process.env[k];
+    try {
+      const { buildApp } = await import('../src/http/app.js');
+      return await buildApp({ logger: false });
+    } finally {
+      for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+  };
+  const webDist = async () => {
+    const { mkdtempSync, writeFileSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const { tmpdir } = await import('node:os');
+    const d = mkdtempSync(join(tmpdir(), 'web-dist-'));
+    writeFileSync(join(d, 'index.html'), '<!doctype html><title>Credit360</title>');
+    return d;
+  };
+
+  it('serves the built web app by default (single-container hosting)', async () => {
+    const app = await build({ WEB_DIST_DIR: await webDist(), SERVE_WEB_APP: undefined });
+    const r = await app.inject({ method: 'GET', url: '/work/tasks' });
+    expect(r.statusCode).toBe(200);
+    expect(r.body).toContain('Credit360');
+    await app.close();
+  });
+
+  it('with SERVE_WEB_APP=false, answers as an API only: no web app, API and health unchanged', async () => {
+    const app = await build({ WEB_DIST_DIR: await webDist(), SERVE_WEB_APP: 'false' });
+    const page = await app.inject({ method: 'GET', url: '/work/tasks' });
+    expect(page.statusCode).toBe(404);
+    expect(page.json().error.code).toBe('NOT_FOUND');
+    expect((await app.inject({ method: 'GET', url: '/health/live' })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'GET', url: '/api/meta' })).statusCode).toBe(200);
+    await app.close();
+  });
+
+  it('rejects state-changing requests whose Origin is not WEB_ORIGIN (e.g. the API host itself)', async () => {
+    const app = await build({ SERVE_WEB_APP: 'false' });
+    const r = await app.inject({ method: 'POST', url: '/api/auth/staff/login', headers: { origin: 'https://credit360-staging-api.onrender.com', 'content-type': 'application/json' }, payload: { username: 'x', password: 'y' } });
+    expect(r.statusCode).toBe(403);
+    expect(r.json().error.code).toBe('CSRF');
+    await app.close();
+  });
+});
