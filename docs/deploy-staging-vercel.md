@@ -152,6 +152,10 @@ Do not enable Supabase's GitHub/migrations integration; the app owns the schema.
    `curl https://credit360-staging-api.onrender.com/` → `404` JSON (no web app on this address, intended).
 
 ### 4.4 Background worker (Render)
+**Current `render.yaml` (free plan):** the worker runs inside the API container (`PROCESS_TYPE=all`), so there is no
+separate worker service; it pauses while the free service sleeps. The paid two-service layout is kept, commented out,
+at the end of `render.yaml`.
+
 Created by the same Blueprint. ✅ Logs are quiet when healthy (it logs only errors). ✅ In Supabase SQL Editor:
 `SELECT queue, status, count(*) FROM job GROUP BY 1,2;` shows the seeding jobs as `DONE` within a minute of the worker
 starting.

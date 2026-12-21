@@ -1,26 +1,27 @@
-# Render Blueprint: Credit360 STAGING with the web app on Vercel, the API and the background worker on Render, and the
-# database and document storage on Supabase.  Guide: docs/deploy-staging-vercel.md
+# Render Blueprint: Credit360 STAGING on Render's FREE plan. The web app is on Vercel; this one free web service runs
+# the API and the background worker together (PROCESS_TYPE=all); the database and document storage are on Supabase.
+# Guide: docs/deploy-staging-vercel.md
 #
-#   Browser ─▶ Vercel (web app; /api/* and /health/* rewritten) ─▶ credit360-staging-api ─▶ Supabase Postgres + Storage
-#                                                                   credit360-staging-worker ─▶ Supabase Postgres + Storage
+#   Browser ─▶ Vercel (web app; /api/* and /health/* rewritten) ─▶ credit360-staging-api (API + worker) ─▶ Supabase
 #
-# Values marked `sync: false` are asked for once, on the API service, when the Blueprint is created. The worker reads
-# the same values from the API service (fromService), so the two can never hold different keys.
-# The single-container layout (API + web + worker in one service) is still available: PROCESS_TYPE=all and leave
-# SERVE_WEB_APP unset. See docs/deploy-supabase.md.
+# FREE PLAN LIMITS: the service sleeps after ~15 minutes without traffic. The first request after that takes up to a
+# minute (it can time out once through Vercel; reload), and background jobs (SLA timers, notifications, sweeps) pause
+# while it sleeps. For an always-on staging, switch to plan: starter and, optionally, the separate worker below.
+#
+# Values marked `sync: false` are asked for once when the Blueprint is created.
 services:
   - type: web
     name: credit360-staging-api
     runtime: docker
     region: frankfurt         # put the Supabase project in eu-central-1 (Frankfurt) too
-    plan: starter             # the free plan sleeps when idle; the first request after a sleep can time out
+    plan: free                # sleeps when idle (see above); no card needed
     healthCheckPath: /health/ready
     autoDeploy: true
     envVars:
       - key: APP_ENV
         value: staging        # non-production: DEMO banner on, mock integrations allowed
       - key: PROCESS_TYPE
-        value: web            # migrations + DEMO seeding + API; the worker is its own service below
+        value: all            # migrations + DEMO seeding + API, and the background worker in the same container
       - key: SERVE_WEB_APP
         value: "false"        # the web app is served by Vercel; this address is API only
       - key: SEED_DEMO_DATA
@@ -37,7 +38,7 @@ services:
       - key: DATABASE_SSL_CA
         sync: false
       - key: DATABASE_POOL_MAX
-        value: "5"            # API 5 + worker 5 = 10, inside the smallest Supabase pooler limit (~15)
+        value: "5"            # API 5 + worker 5 = 10 (two processes in this container), inside the smallest Supabase pooler limit (~15)
       - key: STORAGE_BACKEND
         value: supabase
       - key: SUPABASE_URL
@@ -79,50 +80,51 @@ services:
       - key: MOCK_AD_DEMO_PASSWORD
         sync: false
 
-  - type: worker
-    name: credit360-staging-worker
-    runtime: docker
-    region: frankfurt
-    plan: starter             # background workers have no free plan
-    autoDeploy: true
-    envVars:
-      - key: APP_ENV
-        value: staging
-      - key: PROCESS_TYPE
-        value: worker         # job queue + SLA, monitoring and document-expiry sweeps; no migrations, no HTTP
-      - key: DATABASE_POOL_MAX
-        value: "5"
-      - key: STORAGE_BACKEND
-        value: supabase
-      - key: CBA_MODE
-        value: mock
-      - key: IDENTITY_MODE
-        value: mock
-      - key: MESSAGING_MODE
-        value: mock
-      - key: AD_MODE
-        value: mock
-      - key: BUREAU_MODE
-        value: mock
-      - key: RARORAC_MODE
-        value: mock
-      - key: AV_MODE
-        value: mock
-      - key: AI_MODE
-        value: local
-      - key: STAFF_AUTH_MODE
-        value: local
-      - key: WEB_ORIGIN
-        fromService: { type: web, name: credit360-staging-api, envVarKey: WEB_ORIGIN }
-      - key: DATABASE_URL
-        fromService: { type: web, name: credit360-staging-api, envVarKey: DATABASE_URL }
-      - key: DATABASE_SSL_CA
-        fromService: { type: web, name: credit360-staging-api, envVarKey: DATABASE_SSL_CA }
-      - key: SUPABASE_URL
-        fromService: { type: web, name: credit360-staging-api, envVarKey: SUPABASE_URL }
-      - key: SUPABASE_SERVICE_ROLE_KEY
-        fromService: { type: web, name: credit360-staging-api, envVarKey: SUPABASE_SERVICE_ROLE_KEY }
-      - key: HMAC_KEY
-        fromService: { type: web, name: credit360-staging-api, envVarKey: HMAC_KEY }
-      - key: DATA_KEY
-        fromService: { type: web, name: credit360-staging-api, envVarKey: DATA_KEY }
+# Paid alternative (no free plan for workers): set the API to plan: starter and PROCESS_TYPE: web, then uncomment.
+#   - type: worker
+#     name: credit360-staging-worker
+#     runtime: docker
+#     region: frankfurt
+#     plan: starter             # background workers have no free plan
+#     autoDeploy: true
+#     envVars:
+#       - key: APP_ENV
+#         value: staging
+#       - key: PROCESS_TYPE
+#         value: worker         # job queue + SLA, monitoring and document-expiry sweeps; no migrations, no HTTP
+#       - key: DATABASE_POOL_MAX
+#         value: "5"
+#       - key: STORAGE_BACKEND
+#         value: supabase
+#       - key: CBA_MODE
+#         value: mock
+#       - key: IDENTITY_MODE
+#         value: mock
+#       - key: MESSAGING_MODE
+#         value: mock
+#       - key: AD_MODE
+#         value: mock
+#       - key: BUREAU_MODE
+#         value: mock
+#       - key: RARORAC_MODE
+#         value: mock
+#       - key: AV_MODE
+#         value: mock
+#       - key: AI_MODE
+#         value: local
+#       - key: STAFF_AUTH_MODE
+#         value: local
+#       - key: WEB_ORIGIN
+#         fromService: { type: web, name: credit360-staging-api, envVarKey: WEB_ORIGIN }
+#       - key: DATABASE_URL
+#         fromService: { type: web, name: credit360-staging-api, envVarKey: DATABASE_URL }
+#       - key: DATABASE_SSL_CA
+#         fromService: { type: web, name: credit360-staging-api, envVarKey: DATABASE_SSL_CA }
+#       - key: SUPABASE_URL
+#         fromService: { type: web, name: credit360-staging-api, envVarKey: SUPABASE_URL }
+#       - key: SUPABASE_SERVICE_ROLE_KEY
+#         fromService: { type: web, name: credit360-staging-api, envVarKey: SUPABASE_SERVICE_ROLE_KEY }
+#       - key: HMAC_KEY
+#         fromService: { type: web, name: credit360-staging-api, envVarKey: HMAC_KEY }
+#       - key: DATA_KEY
+#         fromService: { type: web, name: credit360-staging-api, envVarKey: DATA_KEY }
