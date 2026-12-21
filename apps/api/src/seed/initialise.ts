@@ -24,6 +24,25 @@ export async function initialise(opts: { seedDemo: boolean }, log: (m: string) =
   const incomplete: string[] = [];
   await migrate((m) => log(m));
 
+  // A production deployment must never connect to a DEMO/UAT database, even when
+  // SEED_DEMO_DATA is disabled. Refuse startup rather than reading or modifying
+  // a shared database containing staging staff or customers.
+  if (e.APP_ENV === 'production') {
+    const demo = await db.query(
+      `SELECT
+        (SELECT count(*)::int FROM app_user WHERE is_demo) AS demo_staff,
+        (SELECT count(*)::int FROM customer WHERE is_demo) AS demo_customers`,
+    );
+    const counts = demo.rows[0] as { demo_staff: number; demo_customers: number };
+    if (counts.demo_staff > 0 || counts.demo_customers > 0) {
+      throw new Error('Production database isolation check failed: this database contains DEMO staff or customers. Configure a separate production database.');
+    }
+    if (opts.seedDemo) {
+      throw new Error('Production configuration invalid: SEED_DEMO_DATA must be false. Configure a dedicated production database without DEMO data.');
+    }
+    log('production isolation verified: no DEMO staff or customers');
+  }
+
   if (opts.seedDemo) {
     await tx((c) => seedBaseline(c));
     log('baseline configuration seeded');

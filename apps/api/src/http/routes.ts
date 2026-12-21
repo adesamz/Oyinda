@@ -8,6 +8,10 @@ import { threadRoutes } from '../modules/threads/routes.js';
 import { financialRoutes } from '../modules/analysis/financial-routes.js';
 import { statementRoutes } from '../modules/analysis/statement-routes.js';
 import { creditRoutes } from '../modules/analysis/credit-routes.js';
+import { creditIntelligenceRoutes } from '../modules/analysis/credit-intelligence-routes.js';
+import { seedFiSyntheticRoutes } from '../modules/analysis/seedfi-synthetic-routes.js';
+import { seedFiScoreRoutes } from '../modules/analysis/seedfi-score-routes.js';
+import { periculumRoutes } from '../modules/analysis/periculum-routes.js';
 import { docgenRoutes } from '../modules/docgen/routes.js';
 import { offerRoutes } from '../modules/offers/routes.js';
 import { servicingRoutes } from '../modules/servicing/routes.js';
@@ -20,5 +24,5 @@ import { aiRoutes } from '../modules/ai/routes.js';
 import { identityVerificationRoutes } from '../modules/identity/verification-routes.js';
 
 export async function registerRoutes(app: FastifyInstance) {
-  for (const r of [identityRoutes, profileRoutes, facilityRoutes, documentRoutes, workflowRoutes, threadRoutes, financialRoutes, statementRoutes, creditRoutes, docgenRoutes, offerRoutes, servicingRoutes, adminRoutes, userImportRoutes, portalUserRoutes, notificationRoutes, reportRoutes, aiRoutes, identityVerificationRoutes]) await app.register(r);
+  for (const r of [identityRoutes, profileRoutes, facilityRoutes, documentRoutes, workflowRoutes, threadRoutes, financialRoutes, statementRoutes, creditRoutes, creditIntelligenceRoutes, seedFiSyntheticRoutes, seedFiScoreRoutes, periculumRoutes, docgenRoutes, offerRoutes, servicingRoutes, adminRoutes, userImportRoutes, portalUserRoutes, notificationRoutes, reportRoutes, aiRoutes, identityVerificationRoutes]) await app.register(r);
 }

@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useMemo, useState } from 'react';
+import qrcode from 'qrcode-generator';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { AuthLayout } from '../../components/Shells';
 import { Alert, Button, ErrorAlert, TextInput, useAction } from '../../components/ui';
@@ -7,32 +8,6 @@ import { useAuth } from '../../lib/auth';
 import { SignedOutNotice } from '../../lib/session-timeout';
 import { OtpField } from './parts/OtpField';
 
-/**
- * QR code of the otpauth:// enrolment link, drawn in the browser (the secret never leaves the page). Rendered as an SVG
- * image from a data: URL, which the CSP allows (img-src data:); always dark-on-white so phones can scan it in dark mode.
- * The library is loaded only on this screen.
- */
-function EnrolmentQr({ uri }: { uri: string }) {
-  const [src, setSrc] = useState<string>();
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    let live = true;
-    import('qrcode')
-      .then((q) => q.toString(uri, { type: 'svg', errorCorrectionLevel: 'M', margin: 2, color: { dark: '#000000', light: '#ffffff' } }))
-      .then((svg) => { if (live) setSrc(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`); })
-      .catch(() => { if (live) setFailed(true); });
-    return () => { live = false; };
-  }, [uri]);
-  if (failed) return <p className="small muted">The QR code could not be shown. Use the setup key below.</p>;
-  return (
-    <div style={{ display: 'flex', justifyContent: 'center' }}>
-      {src
-        ? <img src={src} width={200} height={200} alt="QR code to add Credit360 to your authenticator app" style={{ background: '#fff', borderRadius: 8, padding: 4 }} />
-        : <div style={{ width: 200, height: 200 }} aria-busy="true" />}
-    </div>
-  );
-}
-
 export default function StaffLogin() {
   const nav = useNavigate();
   const loc = useLocation() as { state?: { from?: string; reason?: string } };
@@ -40,14 +15,31 @@ export default function StaffLogin() {
   const local = meta?.staffAuthMode === 'local';
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
-  const [mfa, setMfa] = useState<{ mfa: 'ENROL' | 'VERIFY'; enrolment?: { secret: string; uri: string } } | null>(null);
+  const [mfa, setMfa] = useState<{ mfa: 'ENROL' | 'VERIFY'; enrolment?: { secret: string; uri: string }; authenticatorLabel?: string } | null>(null);
   const [code, setCode] = useState('');
+  // Generate the TOTP QR on-device; never send the setup secret to a remote QR provider.
+  const qr = useMemo(() => {
+    if (mfa?.mfa !== 'ENROL' || !mfa.enrolment?.uri) return null;
+    const value = qrcode(0, 'M');
+    value.addData(mfa.enrolment.uri);
+    value.make();
+    const size = value.getModuleCount();
+    const dark: { x: number; y: number }[] = [];
+    for (let y = 0; y < size; y++)
+      for (let x = 0; x < size; x++)
+        if (value.isDark(y, x)) dark.push({ x, y });
+    return { size, dark };
+  }, [mfa]);
   const login = useAction(async () => { const r = await api.post('/api/auth/staff/login', { username, password }); setPassword(''); setMfa(r); });
   const verify = useAction(async () => {
     await api.post('/api/auth/staff/mfa/verify', { code });
     await refresh();
+    // Route by verified server-side role, not by a username or password embedded in the frontend.
+    const me = await api.get<{ type: string; user?: { roles?: string[] } }>('/api/auth/me');
+    const isSuperAdmin = me.type === 'STAFF' && me.user?.roles?.includes('SUPER_ADMIN');
     const from = loc.state?.from;
-    nav(from && (from.startsWith('/work') || from.startsWith('/admin')) ? from : '/work', { replace: true });
+    const safeReturn = from && (/^\/work(?:\/|$)/.test(from) || /^\/admin(?:\/|$)/.test(from));
+    nav(safeReturn ? from : isSuperAdmin ? '/admin/users' : '/work', { replace: true });
   });
   return (
     <AuthLayout heading="Credit360 staff workspace." text={local ? 'Sign in with your Credit360 username and password. A second factor from your authenticator app is required.' : 'Sign in with your Alternative Bank network (Active Directory) credentials. A second factor from your authenticator app is required.'}>
@@ -66,25 +58,33 @@ export default function StaffLogin() {
         <form className="stack" onSubmit={(e) => { e.preventDefault(); void verify.run(); }}>
           {mfa.mfa === 'ENROL' && mfa.enrolment ? (
             <>
-              <div><h2>Set up your authenticator</h2><p className="muted">Multi-factor authentication is required for all staff. This is a one-time setup.</p></div>
+              <div><h2>Set up your authenticator</h2><p className="muted">Multi-factor authentication is required for all staff. This is a one-time setup; the app will automatically save your role and username from the QR code.</p></div>
               <ol className="small" style={{ paddingLeft: 18, margin: 0 }}>
                 <li>Open the Bank-approved authenticator app on your work phone.</li>
-                <li>Choose <strong>Add account</strong> → <strong>Scan a QR code</strong>, and scan the code below.</li>
-                <li>Type the 6-digit code the app then shows.</li>
+                <li>Choose <strong>Add account</strong> → <strong>Scan a QR code</strong> and scan the code below.</li>
+                <li>Enter the 6-digit verification code generated by Google Authenticator or Microsoft Authenticator below.</li>
               </ol>
-              <div className="panel"><div className="panel-body">
-                <EnrolmentQr uri={mfa.enrolment.uri} />
-                <details className="small" style={{ marginTop: 12 }}>
-                  <summary>Can’t scan? Enter a setup key instead</summary>
-                  <p className="xs muted" style={{ margin: '8px 0 4px' }}>In the app choose <strong>Enter a setup key</strong>, account name “Credit360”, time-based.</p>
-                  <div className="mono" style={{ fontSize: '1.05rem', letterSpacing: '0.08em', wordBreak: 'break-all' }} aria-label="Setup key">{mfa.enrolment.secret.match(/.{1,4}/g)?.join(' ')}</div>
-                  <details className="xs" style={{ marginTop: 8 }}><summary>Show full setup link</summary><div className="mono xs" style={{ wordBreak: 'break-all' }}>{mfa.enrolment.uri}</div></details>
-                </details>
-              </div></div>
-              <Alert tone="warn">Do not share or photograph this QR code or key. If you are not setting up a new device, stop and contact Information Security.</Alert>
+              {qr && (
+                <div className="panel"><div className="panel-body" style={{ display: "grid", justifyItems: "center", gap: 12 }}>
+                  <div className="small"><strong>Scan this QR code</strong> using Google Authenticator or Microsoft Authenticator. It will be saved as <strong>{mfa.authenticatorLabel}</strong>.</div>
+                  <div style={{ padding: 12, background: "#fff", borderRadius: 12 }}>
+                    <svg viewBox={`-4 -4 ${qr.size + 8} ${qr.size + 8}`} width={224} height={224} role="img" aria-label="Authenticator setup QR code" style={{ display: "block", maxWidth: "100%", imageRendering: "pixelated" }}>
+                      <rect x={-4} y={-4} width={qr.size + 8} height={qr.size + 8} fill="#fff" />
+                      {qr.dark.map(({ x, y }) => <rect key={`${x}-${y}`} x={x} y={y} width={1} height={1} fill="#000" />)}
+                    </svg>
+                  </div>
+                </div></div>
+              )}
+              {!qr && <Alert tone="warn">Unable to generate the QR code. Please restart sign-in to request a new enrollment code.</Alert>}
+              <details className="small">
+                <summary>Can’t scan? Enter a setup key instead</summary>
+                <p className="xs muted" style={{ margin: '8px 0 4px' }}>In the app choose <strong>Enter a setup key</strong>, account name “Credit360”, time-based.</p>
+                <div className="mono" style={{ fontSize: '1.05rem', letterSpacing: '0.08em', wordBreak: 'break-all' }} aria-label="Setup key">{mfa.enrolment.secret.match(/.{1,4}/g)?.join(' ')}</div>
+              </details>
+              <Alert tone="warn">Scan this QR code only with your approved authenticator. Never share it with anyone.</Alert>
             </>
           ) : (
-            <div><h2>Verification code</h2><p className="muted">Enter the 6-digit code from your authenticator app.</p></div>
+            <div><h2>Verification code</h2><p className="muted">Find <strong>{mfa.authenticatorLabel ?? 'your Credit360 staff account'}</strong> in your authenticator app and enter its current 6-digit code. The setup QR is shown only during enrolment to protect your account.</p></div>
           )}
           <OtpField value={code} onChange={setCode} label="Authenticator code" error={verify.error ? (verify.error as any).message : undefined} />
           <Button type="submit" variant="primary" size="lg" loading={verify.loading} disabled={code.length !== 6}>Verify and continue</Button>

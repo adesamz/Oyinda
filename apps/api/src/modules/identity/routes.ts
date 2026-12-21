@@ -8,6 +8,7 @@ import { maskAccount, maskEmail, maskPhone } from '../../lib/mask.js';
 import { nextRef } from '../../lib/ids.js';
 import { actorOf, parse, requireCustomer, requireStaff, ok } from '../../http/context.js';
 import { integrations } from '../../integrations/index.js';
+import { IntegrationError } from '../../integrations/types.js';
 import { audit } from '../audit/audit.js';
 import { getActive } from '../config/service.js';
 import { issueOtp, verifyOtp, OTP_MESSAGES } from './otp.js';
@@ -16,6 +17,12 @@ import { checkPassword, hashPassword, verifyPassword, type PasswordPolicy } from
 import { changePassword, issueStaffLink, localStaffAuth, passwordExpired, setPasswordWithToken, staffPolicy, tokenInfo } from './staff-credentials.js';
 import { newTotpSecret, otpauthUri, verifyTotp } from './totp.js';
 import { recordStep } from '../analytics/journey.js';
+
+/** Demo presentation override only: approved production policy remains immutable. */
+function demoCustomerPasswordPolicy(policy: PasswordPolicy | undefined | null): PasswordPolicy | null {
+  if (!policy) return null;
+  return env().APP_ENV === 'production' ? policy : { ...policy, minLength: 8, requireUpper: true, requireLower: false, requireDigit: true, requireSymbol: true, disallowPersonalInfo: false };
+}
 
 const ONB_COOKIE = 'gz_onb';
 const accountNumber = z.string().trim().regex(/^[0-9]{10}$/, 'Enter your 10-digit NUBAN account number.');
@@ -44,25 +51,33 @@ export async function identityRoutes(app: FastifyInstance) {
   // ---------------------------------------------------------------------------
   // Onboarding — existing Alternative Bank account holders (SWR §1)
   //  1. Account number, the applicant's name and role in the company.
-  //  2. Account validated on the CBA; a 6-digit OTP goes to the phone AND e-mail registered on the CBA.
+  //  2. Account validated on the CBA; applicant confirms a bank-registered phone OR e-mail for a six-digit OTP.
   //  3. After the OTP, the account name is shown and the user creates a password; the username is the
   //     company e-mail registered on the CBA (never typed by the user).
   //  4. Terms & data privacy accepted; a welcome e-mail with a verification link is sent.
   // ---------------------------------------------------------------------------
-  const GENERIC_START = 'If the account can be verified, a verification code has been sent to the phone number and e-mail address registered with the Bank.';
+  const GENERIC_START = 'If the account and contact details can be verified, a verification code has been issued to the selected bank-registered contact.';
 
-  async function sendOnboardingOtp(c: any, cba: any, subjectKey: string, ip: string) {
-    const masked = [maskPhone(cba.registeredPhone), cba.registeredEmail ? maskEmail(cba.registeredEmail) : null].filter(Boolean).join(' and ');
-    return issueOtp(c, { purpose: 'ONBOARDING', subjectKey, channel: 'SMS', destinationMasked: masked, ip });
+  type OnboardingChannel = 'SMS' | 'EMAIL';
+  const verifiedDestination = (cba: any, channel: OnboardingChannel) => channel === 'SMS' ? cba.registeredPhone : cba.registeredEmail;
+  async function sendOnboardingOtp(c: any, cba: any, subjectKey: string, ip: string, channel: OnboardingChannel) {
+    const destination = verifiedDestination(cba, channel);
+    if (!destination) throw unprocessable('CHANNEL_UNAVAILABLE', 'This verification method is not available for this account.');
+    return issueOtp(c, { purpose: 'ONBOARDING', subjectKey, channel, destinationMasked: channel === 'SMS' ? maskPhone(destination) : maskEmail(destination), ip });
   }
-  async function deliverOnboardingOtp(cba: any, code: string) {
-    await dispatchOtp('SMS', cba.registeredPhone, code, 'verification');
-    if (cba.registeredEmail) await dispatchOtp('EMAIL', cba.registeredEmail, code, 'verification');
+  async function deliverOnboardingOtp(cba: any, code: string, channel: OnboardingChannel) {
+    const destination = verifiedDestination(cba, channel);
+    if (!destination) throw unprocessable('CHANNEL_UNAVAILABLE', 'This verification method is not available for this account.');
+    await dispatchOtp(channel, destination, code, 'verification');
   }
-  const sentTo = (cba: any) => ({ phone: maskPhone(cba.registeredPhone), email: cba.registeredEmail ? maskEmail(cba.registeredEmail) : null });
+  const sentTo = (cba: any, channel: OnboardingChannel) => ({
+    channel,
+    phone: channel === 'SMS' ? maskPhone(cba.registeredPhone) : null,
+    email: channel === 'EMAIL' && cba.registeredEmail ? maskEmail(cba.registeredEmail) : null,
+  });
 
   app.get('/api/onboarding/password-policy', async (_req, reply) => {
-    const p = (await getActive(db, 'password_policy', 'CUSTOMER_PORTAL'))?.payload as PasswordPolicy | undefined;
+    const p = demoCustomerPasswordPolicy((await getActive(db, 'password_policy', 'CUSTOMER_PORTAL'))?.payload as PasswordPolicy | undefined);
     return ok(reply, p ?? null);
   });
 
@@ -71,7 +86,27 @@ export async function identityRoutes(app: FastifyInstance) {
       accountNumber,
       fullName: z.string().trim().min(3, 'Enter your full name.').max(120),
       roleInCompany: z.string().trim().min(2, 'Enter your role in the company.').max(80),
+      channel: z.enum(['SMS', 'EMAIL', 'AUTHENTICATOR']).default('SMS'),
+      intent: z.enum(['REGISTER', 'RECOVER']).default('REGISTER'),
+      // Older cached onboarding pages may omit contact; return a useful API error
+      // instead of a generic Zod "expected string, received undefined".
+      contact: z.string().trim().min(3).max(254).optional(),
     }), req.body);
+    if (!body.contact) {
+      throw unprocessable('CONTACT_REQUIRED', 'Enter the phone number or email registered for this demo account. If you cannot see that field, refresh the onboarding page.');
+    }
+    // Temporary operational hold: prevent any new SMS onboarding OTPs,
+    // including clients using a cached/older version of the web application.
+    if (body.channel === 'SMS') {
+      throw unprocessable('SMS_VERIFICATION_PAUSED', 'SMS verification is temporarily unavailable. Select Google Authenticator for the demo account or email verification.');
+    }
+    const isDemoAuthenticator = body.channel === 'AUTHENTICATOR';
+    if (body.intent === 'RECOVER' && (!isDemoAuthenticator || env().APP_ENV === 'production' || integrations().cba.mode !== 'MOCK' || body.accountNumber !== '0100000001')) {
+      throw unprocessable('RECOVERY_UNAVAILABLE', 'This recovery method is available only for the synthetic demo account using Google Authenticator.');
+    }
+    if (isDemoAuthenticator && (env().APP_ENV === 'production' || integrations().cba.mode !== 'MOCK' || body.accountNumber !== '0100000001')) {
+      throw unprocessable('AUTHENTICATOR_UNAVAILABLE', 'Authenticator onboarding is enabled only for the synthetic demo customer, not for real bank accounts.');
+    }
     const actor = actorOf(req);
     const acctKey = hmac(body.accountNumber, 'account');
     // Identity comes from the core banking system only — never from the client.
@@ -87,25 +122,65 @@ export async function identityRoutes(app: FastifyInstance) {
     if (account.status === 'PND' || account.status === 'DORMANT') {
       throw unprocessable('ACCOUNT_RESTRICTED', 'This account has a restriction. Please contact your relationship manager before continuing.');
     }
+    // User-entered contact information must NEVER change the registered OTP destination.
+    // The contact confirms possession of bank-held details; dispatch uses only CBA data.
+    const usePhone = isDemoAuthenticator;
+    const contact = usePhone ? body.contact.replace(/[\s()-]/g, '') : body.contact.toLowerCase();
+    const registered = String(usePhone ? cba.registeredPhone : cba.registeredEmail ?? '').trim();
+    const expected = usePhone ? registered.replace(/[\s()-]/g, '') : registered.toLowerCase();
+    if (!expected || contact !== expected) {
+      await audit(db, actor, { action: 'ONBOARDING_CONTACT_MISMATCH', entityType: 'onboarding', outcome: 'FAILURE', metadata: { channel: body.channel, account: maskAccount(body.accountNumber) } });
+      throw unprocessable('CONTACT_NOT_VERIFIED', 'The contact details do not match the Bank record. Confirm the registered phone or e-mail with your relationship manager.');
+    }
+    // Separate registration from recovery before creating an OTP challenge.
+    const existingUser = await maybe(db, 'SELECT u.id FROM customer_user u JOIN customer cu ON cu.id=u.customer_id WHERE cu.cba_customer_id=$1', [cba.cbaCustomerId]);
+    if (body.intent === 'REGISTER' && existingUser) {
+      throw conflict('ALREADY_REGISTERED', 'This account is already registered. Sign in, or use the separate Recover account page.');
+    }
+    if (body.intent === 'RECOVER' && !existingUser) {
+      throw unprocessable('RECOVERY_NOT_FOUND', 'This synthetic demo account has not yet been registered.');
+    }
     const out = await tx(async (c) => {
-      const otp = await sendOnboardingOtp(c, cba, acctKey, req.ip);
+      // The authenticator flow is synthetic demo-only. It does not prove ownership
+      // of the bank account; it only tests possession of a freshly enrolled TOTP.
+      const secret = isDemoAuthenticator ? newTotpSecret() : null;
+      const otp = isDemoAuthenticator
+        ? await issueOtp(c, { purpose: 'ONBOARDING', subjectKey: `${acctKey}:DEMO_AUTHENTICATOR`, channel: 'SMS', destinationMasked: 'DEMO AUTHENTICATOR', ip: req.ip })
+        : await sendOnboardingOtp(c, cba, acctKey, req.ip, body.channel === 'EMAIL' ? 'EMAIL' : 'SMS');
       const token = randomToken();
       await q(c, `UPDATE onboarding_journey SET step='ABANDONED' WHERE account_number_hash=$1 AND step NOT IN ('COMPLETED','ABANDONED')`, [acctKey]);
       const j = await one<{ id: string }>(
         c,
         `INSERT INTO onboarding_journey(token_hash, account_number_hash, cba_customer_id, step, otp_challenge_id, cba_snapshot, ip, expires_at, applicant_name, applicant_role)
          VALUES ($1,$2,$3,'ACCOUNT_VERIFIED',$4,$5,$6, now() + interval '30 minutes', $7, $8) RETURNING id`,
-        [hmac(token, 'onboarding'), acctKey, cba.cbaCustomerId, otp.challengeId, JSON.stringify(cba), req.ip, body.fullName, body.roleInCompany],
+        [hmac(token, 'onboarding'), acctKey, cba.cbaCustomerId, otp.challengeId, JSON.stringify({ ...cba, onboardingChannel: body.channel, onboardingIntent: body.intent, ...(secret ? { demoTotpSecretEnc: encryptField(secret) } : {}) }), req.ip, body.fullName, body.roleInCompany],
       );
       await recordStep(c, 'ONBOARDING', j.id, null, 'ACCOUNT', 'COMPLETED');
       await recordStep(c, 'ONBOARDING', j.id, null, 'OTP', 'ENTERED');
-      await audit(c, actor, { action: 'OTP_ISSUED', entityType: 'onboarding_journey', entityId: j.id, metadata: { purpose: 'ONBOARDING', channels: cba.registeredEmail ? ['SMS', 'EMAIL'] : ['SMS'] } });
-      return { token, otp };
+      await audit(c, actor, { action: 'OTP_ISSUED', entityType: 'onboarding_journey', entityId: j.id, metadata: { purpose: 'ONBOARDING', channels: [body.channel] } });
+      return { token, otp, enrolment: secret ? { uri: otpauthUri(secret, 'Demo ABC Manufacturing'), secret } : null };
     });
-    await deliverOnboardingOtp(cba, out.otp.code);
+    if (!isDemoAuthenticator) {
+      try {
+        await deliverOnboardingOtp(cba, out.otp.code, body.channel === 'EMAIL' ? 'EMAIL' : 'SMS');
+      } catch (error) {
+        if (error instanceof IntegrationError && error.system === 'Twilio') {
+          throw unprocessable(
+            'DEMO_SMS_UNAVAILABLE',
+            'Twilio rejected the SMS request. For this demo account, select Google Authenticator under Verification method instead.',
+          );
+        }
+        throw error;
+      }
+    }
     reply.setCookie(ONB_COOKIE, out.token, cookieOpts(1800));
-    // SWR technology control 2: the name enquiry is generic — the account name is shown only after the OTP proves control.
-    return ok(reply, { message: GENERIC_START, otpSentTo: sentTo(cba), expiresInSeconds: env().OTP_TTL_SECONDS });
+    // The setup URI is returned only for a short-lived demo-only onboarding session.
+    return ok(reply, {
+      message: isDemoAuthenticator ? 'DEMO ONLY: Scan the QR code and enter its authenticator code to test onboarding. This is not bank identity verification.' : GENERIC_START,
+      otpSentTo: isDemoAuthenticator ? { channel: 'AUTHENTICATOR', phone: null, email: null } : sentTo(cba, body.channel as OnboardingChannel),
+      ...(out.enrolment ? { enrolment: out.enrolment } : {}),
+      expiresInSeconds: env().OTP_TTL_SECONDS,
+    });
   });
 
   async function loadJourney(req: FastifyRequest) {
@@ -120,14 +195,17 @@ export async function identityRoutes(app: FastifyInstance) {
     const j = await loadJourney(req);
     if (j.step !== 'ACCOUNT_VERIFIED') throw conflict('STEP', 'This step is already complete.');
     const cba = j.cba_snapshot;
+    if (cba.onboardingChannel === 'SMS') throw unprocessable('SMS_VERIFICATION_PAUSED', 'SMS verification is temporarily unavailable. Start again and choose another method.');
+    if (cba.onboardingChannel === 'AUTHENTICATOR') throw unprocessable('AUTHENTICATOR_NO_RESEND', 'Authenticator codes are generated in the app. Scan the QR code or restart onboarding.');
     const otp = await tx(async (c) => {
-      const o = await sendOnboardingOtp(c, cba, j.account_number_hash, req.ip);
+      const o = await sendOnboardingOtp(c, cba, j.account_number_hash, req.ip, cba.onboardingChannel === 'EMAIL' ? 'EMAIL' : 'SMS');
       await q(c, 'UPDATE onboarding_journey SET otp_challenge_id=$2 WHERE id=$1', [j.id, o.challengeId]);
       await audit(c, actorOf(req), { action: 'OTP_RESENT', entityType: 'onboarding_journey', entityId: j.id });
       return o;
     });
-    await deliverOnboardingOtp(cba, otp.code);
-    return ok(reply, { otpSentTo: sentTo(cba), expiresInSeconds: env().OTP_TTL_SECONDS });
+    const channel = cba.onboardingChannel === 'EMAIL' ? 'EMAIL' : 'SMS';
+    await deliverOnboardingOtp(cba, otp.code, channel);
+    return ok(reply, { otpSentTo: sentTo(cba, channel), expiresInSeconds: env().OTP_TTL_SECONDS });
   });
 
   app.post('/api/onboarding/verify-otp', { config: AUTH_LIMIT }, async (req, reply) => {
@@ -135,7 +213,27 @@ export async function identityRoutes(app: FastifyInstance) {
     const j = await loadJourney(req);
     if (j.step !== 'ACCOUNT_VERIFIED') throw conflict('STEP', 'This step is already complete.');
     const res = await tx(async (c) => {
-      const r = await verifyOtp(c, { challengeId: j.otp_challenge_id, purpose: 'ONBOARDING', subjectKey: j.account_number_hash, code: body.code });
+      const r = j.cba_snapshot.onboardingChannel === 'AUTHENTICATOR'
+        ? await (async () => {
+            if (env().APP_ENV === 'production' || integrations().cba.mode !== 'MOCK' || j.cba_customer_id !== 'DEMO-CIF-100001') {
+              throw forbidden('Authenticator demo verification cannot be used with real bank customers.');
+            }
+            const challenge = await maybe<any>(c, "SELECT * FROM otp_challenge WHERE id=$1 AND purpose='ONBOARDING' AND subject_key=$2 FOR UPDATE", [j.otp_challenge_id, `${j.account_number_hash}:DEMO_AUTHENTICATOR`]);
+            if (!challenge) return { ok: false as const, reason: 'NOT_FOUND' as const };
+            if (challenge.consumed_at) return { ok: false as const, reason: 'USED' as const };
+            if (challenge.invalidated_at || new Date(challenge.expires_at).getTime() < Date.now()) return { ok: false as const, reason: 'EXPIRED' as const };
+            if (challenge.attempts >= challenge.max_attempts) return { ok: false as const, reason: 'LOCKED' as const };
+            const enc = j.cba_snapshot.demoTotpSecretEnc;
+            if (typeof enc !== 'string') throw unprocessable('AUTHENTICATOR_NOT_READY', 'Restart demo onboarding to enrol your authenticator.');
+            const step = verifyTotp(decryptField(enc), body.code, null);
+            if (step === null) {
+              await q(c, 'UPDATE otp_challenge SET attempts=attempts+1, invalidated_at=CASE WHEN attempts+1 >= max_attempts THEN now() ELSE NULL END WHERE id=$1', [challenge.id]);
+              return { ok: false as const, reason: challenge.attempts + 1 >= challenge.max_attempts ? 'LOCKED' as const : 'INVALID' as const };
+            }
+            await q(c, 'UPDATE otp_challenge SET consumed_at=now(), attempts=attempts+1 WHERE id=$1', [challenge.id]);
+            return { ok: true as const, subjectKey: j.account_number_hash };
+          })()
+        : await verifyOtp(c, { challengeId: j.otp_challenge_id, purpose: 'ONBOARDING', subjectKey: j.account_number_hash, code: body.code });
       await audit(c, actorOf(req), { action: r.ok ? 'OTP_VERIFIED' : 'OTP_FAILED', entityType: 'onboarding_journey', entityId: j.id, outcome: r.ok ? 'SUCCESS' : 'FAILURE', metadata: r.ok ? undefined : { reason: r.reason } });
       await q(c, `INSERT INTO auth_attempt(subject_key, kind, ip, success) VALUES ($1,'ONBOARDING_OTP',$2,$3)`, [j.account_number_hash, req.ip, r.ok]);
       if (r.ok) {
@@ -145,12 +243,12 @@ export async function identityRoutes(app: FastifyInstance) {
       }
       return r;
     });
-    if (!res.ok) throw unprocessable(`OTP_${res.reason}`, OTP_MESSAGES[res.reason], { remainingAttempts: res.remaining });
+    if (!res.ok) throw unprocessable(`OTP_${res.reason}`, OTP_MESSAGES[res.reason], { remainingAttempts: 'remaining' in res ? res.remaining : undefined });
     const cba = j.cba_snapshot;
     const existing = await maybe<{ id: string }>(db, 'SELECT id FROM customer WHERE cba_customer_id=$1', [cba.cbaCustomerId]);
     const registered = existing ? await maybe(db, 'SELECT 1 FROM customer_user WHERE customer_id=$1', [existing.id]) : undefined;
     const terms = await getActive(db, 'legal_terms', 'CUSTOMER_PORTAL');
-    const policy = (await getActive(db, 'password_policy', 'CUSTOMER_PORTAL'))?.payload ?? null;
+    const policy = demoCustomerPasswordPolicy((await getActive(db, 'password_policy', 'CUSTOMER_PORTAL'))?.payload as PasswordPolicy | undefined);
     const primary = cba.accounts.find((a: any) => a.currency === 'NGN') ?? cba.accounts[0];
     return ok(reply, {
       business: {
@@ -172,6 +270,42 @@ export async function identityRoutes(app: FastifyInstance) {
     });
   });
 
+  /**
+   * Staging synthetic-customer recovery only. A new TOTP enrollment is NOT
+   * sufficient to prove real-world identity and must never unlock real accounts.
+   * Requires a short-lived onboarding session with its OTP already verified.
+   */
+  app.post('/api/onboarding/demo-recover', { config: AUTH_LIMIT }, async (req, reply) => {
+    if (env().APP_ENV === 'production' || integrations().cba.mode !== 'MOCK') {
+      throw forbidden('Demo recovery is not available for bank customers.');
+    }
+    const body = parse(z.object({ password: z.string().min(1).max(256) }), req.body);
+    const j = await loadJourney(req);
+    if (j.step !== 'OTP_VERIFIED' || j.cba_customer_id !== 'DEMO-CIF-100001' || j.cba_snapshot?.onboardingChannel !== 'AUTHENTICATOR' || j.cba_snapshot?.onboardingIntent !== 'RECOVER') {
+      throw forbidden('Complete Google Authenticator verification for the synthetic demo account before recovering its password.');
+    }
+    const policy = demoCustomerPasswordPolicy((await getActive(db, 'password_policy', 'CUSTOMER_PORTAL'))?.payload as PasswordPolicy | undefined);
+    if (!policy) throw conflict('NO_PASSWORD_POLICY', 'Password requirements are temporarily unavailable.');
+    const issues = checkPassword(policy, body.password);
+    if (issues.length) throw unprocessable('PASSWORD_POLICY', 'Your password does not meet the demo requirements.', { unmet: issues });
+    const passwordHash = await hashPassword(body.password);
+    const result = await tx(async (c) => {
+      const journey = await maybe<any>(c, "SELECT id,step,cba_customer_id FROM onboarding_journey WHERE id=$1 FOR UPDATE", [j.id]);
+      if (journey?.step !== 'OTP_VERIFIED' || journey.cba_customer_id !== 'DEMO-CIF-100001') throw conflict('RECOVERY_USED', 'This recovery verification has already been used.');
+      const user = await maybe<any>(c, `SELECT u.* FROM customer_user u JOIN customer cu ON cu.id=u.customer_id WHERE cu.cba_customer_id='DEMO-CIF-100001' AND cu.is_demo=true AND u.status='ACTIVE' FOR UPDATE OF u`);
+      if (!user) throw notFound('Demo account');
+      await q(c, 'UPDATE customer_user SET password_hash=$2, password_changed_at=now(), failed_password_count=0, failed_otp_count=0, locked_until=NULL WHERE id=$1', [user.id, passwordHash]);
+      await revokeAllFor(c, 'CUSTOMER', user.id, 'DEMO_PASSWORD_RECOVERY');
+      await q(c, "UPDATE onboarding_journey SET step='COMPLETED', completed_customer_user_id=$2 WHERE id=$1", [j.id, user.id]);
+      await audit(c, actorOf(req), { action: 'DEMO_CUSTOMER_PASSWORD_RECOVERED', entityType: 'customer_user', entityId: user.id, customerId: user.customer_id, metadata: { source: 'synthetic-only verified demo authenticator journey' } });
+      const session = await createSession(c, { subjectType: 'CUSTOMER', subjectId: user.id, mfaSatisfied: true, ip: req.ip, userAgent: req.headers['user-agent'] });
+      return { session, user };
+    });
+    reply.clearCookie(ONB_COOKIE, { path: '/' });
+    setSessionCookie(reply, result.session.token);
+    return ok(reply, { csrfToken: result.session.csrfToken, username: result.user.email, recovered: true });
+  });
+
   app.post('/api/onboarding/complete', { config: AUTH_LIMIT }, async (req, reply) => {
     const body = parse(
       z.object({
@@ -184,6 +318,7 @@ export async function identityRoutes(app: FastifyInstance) {
     );
     const j = await loadJourney(req);
     if (j.step !== 'OTP_VERIFIED') throw conflict('STEP', 'Verify your account first.');
+    if (j.cba_snapshot?.onboardingIntent === 'RECOVER') throw conflict('RECOVERY_JOURNEY', 'Use the account recovery page to reset your demo password.');
     const terms = await getActive(db, 'legal_terms', 'CUSTOMER_PORTAL');
     if (!terms || terms.payload.version !== body.termsVersion) throw conflict('TERMS_CHANGED', 'The terms have been updated. Please review the current version.');
     const cba = j.cba_snapshot;
@@ -194,7 +329,7 @@ export async function identityRoutes(app: FastifyInstance) {
     if ((existingBiz && (await maybe(db, 'SELECT 1 FROM customer_user WHERE customer_id=$1', [existingBiz.id]))) || (await maybe(db, 'SELECT 1 FROM customer_user WHERE lower(email)=$1', [email]))) {
       throw conflict('ALREADY_REGISTERED', 'This business is already registered on Credit360. Sign in, or ask a colleague who manages your business’s Credit360 users to invite you.');
     }
-    const policy = (await getActive(db, 'password_policy', 'CUSTOMER_PORTAL'))?.payload as PasswordPolicy | undefined;
+    const policy = demoCustomerPasswordPolicy((await getActive(db, 'password_policy', 'CUSTOMER_PORTAL'))?.payload as PasswordPolicy | undefined);
     if (!policy) throw conflict('NO_PASSWORD_POLICY', 'Sign-up is temporarily unavailable. Please try again later.');
     const issues = checkPassword(policy, body.password, [j.applicant_name ?? '', email, cba.businessName ?? '']);
     if (issues.length) throw unprocessable('PASSWORD_POLICY', 'Your password does not meet the Bank’s requirements.', { unmet: issues });
@@ -239,10 +374,18 @@ export async function identityRoutes(app: FastifyInstance) {
       await audit(c, { ...actor, type: 'CUSTOMER', id: user.id, label: user.full_name }, { action: 'CUSTOMER_USER_REGISTERED', entityType: 'customer_user', entityId: user.id, customerId: customer.id, metadata: { termsVersion: body.termsVersion, privacyConsent: true, role: user.portal_role } });
       return { session, user, link };
     });
-    await sendWelcomeEmail(result.user, result.link);
+    // Registration is committed. An email provider failure must never turn a
+    // successful account creation into a misleading 500 / invitation to retry.
+    let welcomeEmailSent = false;
+    try {
+      await sendWelcomeEmail(result.user, result.link);
+      welcomeEmailSent = true;
+    } catch (error) {
+      req.log.warn({ reason: 'welcome_email_unavailable' }, 'Customer created; welcome email could not be dispatched');
+    }
     reply.clearCookie(ONB_COOKIE, { path: '/' });
     setSessionCookie(reply, result.session.token);
-    return ok(reply, { csrfToken: result.session.csrfToken, username: result.user.email, welcomeEmailSentTo: maskEmail(result.user.email) }, 201);
+    return ok(reply, { csrfToken: result.session.csrfToken, username: result.user.email, welcomeEmailSentTo: maskEmail(result.user.email), welcomeEmailSent }, 201);
   });
 
   // ---------------------------------------------------------------------------
@@ -290,7 +433,7 @@ export async function identityRoutes(app: FastifyInstance) {
   // ---------------------------------------------------------------------------
   app.post('/api/auth/customer/login/start', { config: AUTH_LIMIT }, async (req, reply) => {
     const body = parse(z.object({ email: z.email().max(200).transform((s) => s.toLowerCase()), password: z.string().min(1).max(256) }), req.body);
-    const user = await maybe<any>(db, `SELECT u.*, c.status AS customer_status FROM customer_user u JOIN customer c ON c.id=u.customer_id WHERE lower(u.email)=$1`, [body.email]);
+    const user = await maybe<any>(db, `SELECT u.*, c.status AS customer_status, c.is_demo AS is_demo, c.legal_name AS business_label FROM customer_user u JOIN customer c ON c.id=u.customer_id WHERE lower(u.email)=$1`, [body.email]);
     const policy = ((await getActive(db, 'password_policy', 'CUSTOMER_PORTAL'))?.payload ?? { maxFailedAttempts: 5, lockMinutes: 30 }) as any;
     const generic = () => unauthorized('The e-mail address or password is incorrect.');
     if (user?.locked_until && new Date(user.locked_until) > new Date()) throw new AppError(423, 'ACCOUNT_LOCKED', `Too many failed attempts. Your sign-in is locked for ${policy.lockMinutes} minutes.`);
@@ -307,10 +450,29 @@ export async function identityRoutes(app: FastifyInstance) {
     }
     if (user.customer_status === 'SUSPENDED') throw forbidden('Access to Credit360 for this business has been suspended. Please contact your relationship manager.');
     await q(db, 'UPDATE customer_user SET failed_password_count=0 WHERE id=$1', [user.id]);
+    const isSyntheticDemo = env().APP_ENV !== 'production' && integrations().cba.mode === 'MOCK' && user.is_demo === true;
+    // Existing customer authenticators always take precedence. For an un-enrolled
+    // synthetic demo customer only, offer one-time TOTP setup after a valid password.
+    // Real customers keep the bank-verified SMS step until an approved enrolment path exists.
+    if (user.mfa_enrolled_at || isSyntheticDemo) {
+      const authenticatorLabel = `Customer - ${user.business_label} | ${user.email}`;
+      const setup = await tx(async (c) => {
+        const u = await one<any>(c, 'SELECT mfa_enrolled_at, mfa_pending_secret_enc FROM customer_user WHERE id=$1 FOR UPDATE', [user.id]);
+        if (u.mfa_enrolled_at) return null;
+        const secret = u.mfa_pending_secret_enc ? decryptField(u.mfa_pending_secret_enc) : newTotpSecret();
+        if (!u.mfa_pending_secret_enc) await q(c, 'UPDATE customer_user SET mfa_pending_secret_enc=$2 WHERE id=$1', [user.id, encryptField(secret)]);
+        return { uri: otpauthUri(secret, user.email, `Customer - ${user.business_label}`) };
+      });
+      // Challenge proves that the password was accepted; it is consumed only
+      // after successful TOTP, and never returned as an authentication session.
+      const otp = await issueOtp(db, { purpose: 'LOGIN', subjectKey: hmac(body.email, 'login'), channel: 'EMAIL', destinationMasked: 'GOOGLE_AUTHENTICATOR', ip: req.ip });
+      await audit(db, actorOf(req), { action: 'CUSTOMER_TOTP_CHALLENGE', entityType: 'customer_user', entityId: user.id, customerId: user.customer_id, metadata: { enrolling: !!setup } });
+      return ok(reply, { challengeId: otp.challengeId, otpSentTo: 'your authenticator app', method: setup ? 'TOTP_ENROL' : 'TOTP', authenticatorLabel, ...(setup ? { enrolment: setup } : {}) });
+    }
     const otp = await issueOtp(db, { purpose: 'LOGIN', subjectKey: hmac(body.email, 'login'), channel: 'SMS', destinationMasked: maskPhone(user.phone), ip: req.ip });
     await dispatchOtp('SMS', user.phone, otp.code, 'sign-in');
     await audit(db, actorOf(req), { action: 'OTP_ISSUED', entityType: 'customer_user', entityId: user.id, customerId: user.customer_id, metadata: { purpose: 'LOGIN' } });
-    return ok(reply, { challengeId: otp.challengeId, otpSentTo: maskPhone(user.phone) });
+    return ok(reply, { challengeId: otp.challengeId, otpSentTo: maskPhone(user.phone), method: 'SMS' });
   });
 
   app.post('/api/auth/customer/login/verify', { config: AUTH_LIMIT }, async (req, reply) => {
@@ -320,8 +482,33 @@ export async function identityRoutes(app: FastifyInstance) {
       if (!user || user.status !== 'ACTIVE') return { error: 'INVALID' as const };
       if (user.customer_status === 'SUSPENDED') return { error: 'SUSPENDED' as const };
       if (user.locked_until && new Date(user.locked_until) > new Date()) return { error: 'LOCKED_ACCOUNT' as const };
-      // The challenge is only ever issued after a correct password, and is bound to this e-mail.
-      const r = await verifyOtp(c, { challengeId: body.challengeId, purpose: 'LOGIN', subjectKey: hmac(body.email, 'login'), code: body.code });
+      // Challenge is created only after a correct password and is bound to this
+      // email. TOTP enrolment secrets are private to one customer_user record.
+      const challenge = await maybe<any>(c, 'SELECT * FROM otp_challenge WHERE id=$1 AND purpose=\'LOGIN\' FOR UPDATE', [body.challengeId]);
+      const isTotp = challenge?.destination_masked === 'GOOGLE_AUTHENTICATOR';
+      let r: { ok: true; subjectKey: string } | { ok: false; reason: keyof typeof OTP_MESSAGES };
+      if (isTotp) {
+        if (challenge.subject_key !== hmac(body.email, 'login')) r = { ok: false, reason: 'NOT_FOUND' };
+        else if (challenge.consumed_at) r = { ok: false, reason: 'USED' };
+        else if (challenge.invalidated_at || new Date(challenge.expires_at) < new Date()) r = { ok: false, reason: 'EXPIRED' };
+        else if (challenge.attempts >= challenge.max_attempts) r = { ok: false, reason: 'LOCKED' };
+        else {
+          const enrolling = !user.mfa_enrolled_at;
+          const encrypted = enrolling ? user.mfa_pending_secret_enc : user.mfa_secret_enc;
+          const step = encrypted ? verifyTotp(decryptField(encrypted), body.code, user.mfa_last_step === null ? null : Number(user.mfa_last_step)) : null;
+          if (step === null) {
+            await q(c, 'UPDATE otp_challenge SET attempts=attempts+1, invalidated_at=CASE WHEN attempts+1>=max_attempts THEN now() ELSE NULL END WHERE id=$1', [challenge.id]);
+            r = { ok: false, reason: 'INVALID' };
+          } else {
+            await q(c, 'UPDATE otp_challenge SET consumed_at=now(), attempts=attempts+1 WHERE id=$1', [challenge.id]);
+            if (enrolling) await q(c, 'UPDATE customer_user SET mfa_secret_enc=mfa_pending_secret_enc, mfa_pending_secret_enc=NULL, mfa_enrolled_at=now() WHERE id=$1', [user.id]);
+            await q(c, 'UPDATE customer_user SET mfa_last_step=$2 WHERE id=$1', [user.id, step]);
+            r = { ok: true, subjectKey: challenge.subject_key };
+          }
+        }
+      } else {
+        r = await verifyOtp(c, { challengeId: body.challengeId, purpose: 'LOGIN', subjectKey: hmac(body.email, 'login'), code: body.code });
+      }
       await q(c, `INSERT INTO auth_attempt(subject_key, kind, ip, success) VALUES ($1,'CUSTOMER_LOGIN',$2,$3)`, [hmac(body.email, 'login'), req.ip, r.ok]);
       if (!r.ok) {
         const failed = user.failed_otp_count + 1;
@@ -378,12 +565,32 @@ export async function identityRoutes(app: FastifyInstance) {
       return sess;
     });
     setSessionCookie(reply, s.token);
+    const staffRole = await maybe<{ name: string }>(db,
+      "SELECT r.name FROM user_role ur JOIN role r ON r.code=ur.role_code WHERE ur.user_id=$1 ORDER BY CASE WHEN ur.role_code='SUPER_ADMIN' THEN 0 ELSE 1 END, r.name LIMIT 1",
+      [user.id]);
+    const authenticatorLabel = `${staffRole?.name ?? 'Staff'} | ${user.ad_username}`;
     if (!user.mfa_enrolled_at) {
-      const secret = newTotpSecret();
-      await q(db, 'UPDATE app_user SET mfa_pending_secret_enc=$2 WHERE id=$1', [user.id, encryptField(secret)]);
-      return ok(reply, { mfa: 'ENROL', csrfToken: s.csrfToken, enrolment: { secret, uri: otpauthUri(secret, user.email) } });
+      // Preserve the pending TOTP seed across sign-ins. Replacing it on each
+      // password login invalidates a QR the user has already scanned and
+      // makes initial MFA enrolment appear to "change" every time.
+      // Serialize enrolment on this staff row to prevent concurrent logins
+      // generating different pending seeds.
+      const enrolment = await tx(async (c) => {
+        const pending = await one<{ mfa_pending_secret_enc: string | null; mfa_enrolled_at: Date | null }>(
+          c, 'SELECT mfa_pending_secret_enc, mfa_enrolled_at FROM app_user WHERE id=$1 FOR UPDATE', [user.id],
+        );
+        if (pending.mfa_enrolled_at) return null;
+        const secret = pending.mfa_pending_secret_enc
+          ? decryptField(pending.mfa_pending_secret_enc)
+          : newTotpSecret();
+        if (!pending.mfa_pending_secret_enc) {
+          await q(c, 'UPDATE app_user SET mfa_pending_secret_enc=$2 WHERE id=$1', [user.id, encryptField(secret)]);
+        }
+        return { secret, uri: otpauthUri(secret, user.ad_username, staffRole?.name ?? 'Staff') };
+      });
+      if (enrolment) return ok(reply, { mfa: 'ENROL', csrfToken: s.csrfToken, enrolment, authenticatorLabel });
     }
-    return ok(reply, { mfa: 'VERIFY', csrfToken: s.csrfToken });
+    return ok(reply, { mfa: 'VERIFY', csrfToken: s.csrfToken, authenticatorLabel });
   });
 
   // ---------------------------------------------------------------------------

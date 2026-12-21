@@ -115,7 +115,8 @@ export function WorkShell() {
       <div className="work">
         <aside id="sidebar" className={open ? 'sidebar open' : 'sidebar'}>
           <nav aria-label="Workspace">
-            {can('task.work') && <SideLink to="/work" end count={mine.data?.length}>My tasks</SideLink>}
+            <SideLink to="/work" end>Dashboard</SideLink>
+            {can('task.work') && <SideLink to="/work/tasks" count={mine.data?.length}>My tasks</SideLink>}
             {can('task.work') && <SideLink to="/work/queue">Team queue</SideLink>}
             {(can('facility.view.all') || can('facility.view.assigned')) && <SideLink to="/work/facilities">Facilities</SideLink>}
             {(can('customer.view.assigned') || can('customer.view.all')) && <SideLink to="/work/customers">Customers</SideLink>}

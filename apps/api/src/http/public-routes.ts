@@ -14,6 +14,8 @@ export const PUBLIC_ROUTES: ReadonlySet<string> = new Set([
   'POST /api/onboarding/resend-otp',
   'POST /api/onboarding/verify-otp',
   'POST /api/onboarding/complete',
+  // Synthetic demo recovery validates its own verified, short-lived onboarding cookie.
+  'POST /api/onboarding/demo-recover',
   // Customer sign-in (password, then OTP) and the e-mail verification link
   'POST /api/auth/customer/login/start',
   'POST /api/auth/customer/login/verify',

@@ -1,4 +1,5 @@
 import { env } from '../config/env.js';
+import { TwilioDemoMessaging } from './twilio-demo.js';
 import { getPool, q } from '../db/pool.js';
 import { MockAntivirus, MockBureau, MockCoreBanking, MockDirectory, MockIdentity, MockMessaging, MockRarorac } from './mocks.js';
 import { ClamdAntivirus, unprovisionedBureau, unprovisionedCba, unprovisionedDirectory, unprovisionedIdentity, unprovisionedMessaging, unprovisionedRarorac } from './live.js';
@@ -21,7 +22,17 @@ export function integrations(): Integrations {
   const e = env();
   current = {
     cba: e.CBA_MODE === 'mock' ? new MockCoreBanking() : unprovisionedCba,
-    messaging: e.MESSAGING_MODE === 'mock' ? new MockMessaging(() => getPool()) : unprovisionedMessaging,
+    messaging: e.MESSAGING_MODE === 'mock'
+      ? e.DEMO_SMS_PROVIDER === 'twilio'
+        ? new TwilioDemoMessaging(
+            new MockMessaging(() => getPool()),
+            e.TWILIO_ACCOUNT_SID!,
+            e.TWILIO_AUTH_TOKEN!,
+            { from: e.TWILIO_FROM_NUMBER, messagingServiceSid: e.TWILIO_MESSAGING_SERVICE_SID },
+            e.TWILIO_TEST_RECIPIENT!,
+          )
+        : new MockMessaging(() => getPool())
+      : unprovisionedMessaging,
     directory: e.AD_MODE === 'mock'
       ? new MockDirectory(async () => q(getPool(), `SELECT ad_username, display_name, email FROM app_user WHERE is_demo AND status='ACTIVE'`), process.env.MOCK_AD_DEMO_PASSWORD)
       : unprovisionedDirectory,

@@ -15,8 +15,9 @@ test('Journey 1: a new corporate customer onboards with their Alternative Bank a
   await page.getByLabel('Company account number').fill('0100000003');
   await page.getByLabel('Your full name').fill('Hauwa Sule');
   await page.getByLabel('Your role in the company').fill('Chief Financial Officer');
+  await page.getByLabel('Registered email address').fill('finance@kano-agro.demo');
   await page.getByRole('button', { name: 'Continue' }).click();
-  await expect(page.getByText(/0803•••••02/)).toBeVisible();
+  await expect(page.getByText(/f.*@kano-agro\.demo/)).toBeVisible();
   await expect(page.getByText('KANO AGRO-ALLIED PROCESSING LTD')).toHaveCount(0); // name shown only after the OTP
   await otpBox(page).fill('000000');
   await page.getByRole('button', { name: 'Verify', exact: true }).click();
@@ -32,7 +33,7 @@ test('Journey 1: a new corporate customer onboards with their Alternative Bank a
   await page.getByRole('button', { name: 'Create account' }).click();
   const popup = page.getByRole('dialog', { name: 'Your password needs attention' });
   await expect(popup).toBeVisible();
-  await expect(popup).toContainText(/At least 12 characters/);
+  await expect(popup).toContainText(/At least 8 characters/);
   await popup.getByRole('button', { name: 'Update password' }).click();
   await page.getByRole('textbox', { name: 'Password', exact: true }).fill(CUSTOMER_PASSWORD);
   await page.getByLabel('Confirm password').fill(CUSTOMER_PASSWORD);

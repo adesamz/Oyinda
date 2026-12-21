@@ -18,6 +18,11 @@ if (!BASE || !process.env.DATABASE_URL || !process.env.DEMO_STAFF_PASSWORD) { co
 const db = new pg.Client({ connectionString: process.env.DATABASE_URL, ...(process.env.DATABASE_URL.includes('supabase') ? { ssl: { rejectUnauthorized: false } } : {}) });
 await db.connect();
 const results = [];
+const { createHmac } = await import('node:crypto');
+const totpNow = (key) => { const A = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'; let bits = ''; for (const ch of key.replace(/\s|=/g, '').toUpperCase()) bits += A.indexOf(ch).toString(2).padStart(5, '0');
+  const k = Buffer.from(bits.match(/.{8}/g).map((y) => parseInt(y, 2))); const msg = Buffer.alloc(8); msg.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000)));
+  const h = createHmac('sha1', k).update(msg).digest(); const o = h[h.length - 1] & 0xf;
+  return String((((h[o] & 0x7f) << 24) | (h[o + 1] << 16) | (h[o + 2] << 8) | h[o + 3]) % 1_000_000).padStart(6, '0'); };
 const check = (name, ok, detail = '') => { results.push({ name, ok, detail }); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` — ${detail}` : ''}`); };
 
 const { existsSync } = await import('node:fs');
@@ -41,19 +46,28 @@ await db.query(`UPDATE otp_challenge SET created_at = created_at - interval '1 h
 await page.goto('/login');
 await page.getByLabel('Company e-mail address').fill('treasury@abc-manufacturing.demo');
 await page.getByLabel(/^Password/).fill('Gazelle#Portal2026');
+const startResp = page.waitForResponse((r) => r.url().includes('/api/auth/customer/login/start'));
 await page.getByRole('button', { name: 'Continue' }).click();
+const start = (await (await startResp).json()).data ?? {};
 const otpBox = page.locator('input[inputmode="numeric"]').first();
 await otpBox.waitFor({ timeout: 15000 });
 let code;
-for (let i = 0; i < 20 && !code; i++) {
-  const o = await db.query(`SELECT body FROM mock_outbox WHERE destination=$1 ORDER BY id DESC LIMIT 1`, ['08030000001']);
-  code = /code is (\d{6})/.exec(o.rows[0]?.body ?? '')?.[1];
-  if (!code) await new Promise((res) => setTimeout(res, 500));
+if (start.method === 'TOTP_ENROL' || start.method === 'TOTP') {
+  // Demo customers on staging use an authenticator app. Enrolment returns the otpauth link; an enrolled customer is not testable here.
+  const secret = start.enrolment?.uri ? new URL(start.enrolment.uri).searchParams.get('secret') : null;
+  if (!secret) { console.error('Customer is already enrolled with an authenticator: use a fresh demo customer or reset its enrolment.'); process.exit(2); }
+  code = totpNow(secret);
+} else {
+  for (let i = 0; i < 20 && !code; i++) {
+    const o = await db.query(`SELECT body FROM mock_outbox WHERE destination=$1 ORDER BY id DESC LIMIT 1`, ['08030000001']);
+    code = /code is (\d{6})/.exec(o.rows[0]?.body ?? '')?.[1];
+    if (!code) await new Promise((res) => setTimeout(res, 500));
+  }
 }
 await otpBox.fill(code);
 await page.getByRole('button', { name: 'Sign in' }).click();
 await page.waitForURL(/\/portal/, { timeout: 20000 });
-check('customer sign-in through the proxy (password + OTP)', true);
+check(`customer sign-in through the proxy (password + ${start.method === 'SMS' ? 'SMS code' : 'authenticator'})`, true);
 
 const [cookie] = (await ctx.cookies()).filter((c) => c.name === 'gz_session');
 check('session cookie is HttpOnly, SameSite=Strict, Secure on HTTPS, host-only on the web origin', !!cookie && cookie.httpOnly && cookie.sameSite === 'Strict' && cookie.domain === new URL(BASE).hostname && (new URL(BASE).protocol === 'http:' || cookie.secure), JSON.stringify({ httpOnly: cookie?.httpOnly, sameSite: cookie?.sameSite, domain: cookie?.domain, secure: cookie?.secure }));
@@ -114,14 +128,12 @@ await page.goto('/staff/login');
 await page.getByLabel('Username').fill(STAFF);
 await page.getByLabel('Credit360 password').fill(process.env.DEMO_STAFF_PASSWORD);
 await page.getByRole('button', { name: 'Continue' }).click();
-const key = await page.getByLabel('Setup key').innerText({ timeout: 15000 }).catch(() => '');
-check('staff local sign-in accepted, MFA enrolment shown', !!key);
+const qrShown = await page.getByRole('img', { name: /QR code/i }).first().waitFor({ timeout: 15000 }).then(() => true).catch(() => false);
+await page.getByText(/Can.t scan\? Enter a setup key/).click().catch(() => {});
+const key = qrShown ? await page.getByLabel('Setup key').innerText({ timeout: 5000 }).catch(() => '') : '';
+check('staff local sign-in accepted, MFA enrolment QR and setup key shown', qrShown && !!key);
 if (key && process.env.SMOKE_COMPLETE_MFA === '1') {
-  const { createHmac } = await import('node:crypto');
-  const b32 = (x) => { const A = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'; let bits = ''; for (const ch of x.replace(/\s|=/g, '')) bits += A.indexOf(ch).toString(2).padStart(5, '0'); return Buffer.from(bits.match(/.{8}/g).map((y) => parseInt(y, 2))); };
-  const msg = Buffer.alloc(8); msg.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000)));
-  const h = createHmac('sha1', b32(key)).update(msg).digest(); const o = h[h.length - 1] & 0xf;
-  const code = String((((h[o] & 0x7f) << 24) | (h[o + 1] << 16) | (h[o + 2] << 8) | h[o + 3]) % 1_000_000).padStart(6, '0');
+  const code = totpNow(key);
   await page.locator('input').last().fill(code);
   await page.getByRole('button', { name: /verify|sign in|continue|confirm/i }).last().click();
   const ok = await page.waitForURL(/\/work/, { timeout: 20000 }).then(() => true).catch(() => false);

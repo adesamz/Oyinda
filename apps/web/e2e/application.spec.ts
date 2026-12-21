@@ -84,7 +84,7 @@ test('documents: drop a file on a row, wrong types and oversized files are refus
   const title = (await row.locator('td').first().innerText()).split('\n')[0]!.replace(/\*$/, '').replace(/ \(optional\)$/, '').trim();
   // Wrong type: refused on the spot, nothing sent
   await row.locator('input[type="file"]').setInputFiles({ name: 'payload.exe', mimeType: 'application/octet-stream', buffer: Buffer.from('MZ') });
-  await expect(row.getByRole('alert')).toContainText('not an accepted file type');
+  await expect(row.getByRole('alert')).toContainText(/not an accepted file type|must be a PDF, PNG or JPEG/i);
   // Drag and drop an image onto the row: preview, then upload
   const dt = await page.evaluateHandle(() => {
     const d = new DataTransfer();

@@ -62,10 +62,11 @@ export function ActionRail({ facilityId, task, loading, openCount }: { facilityI
               <ul className="vsteps">{task.prerequisites.map((p: any) => <li key={p.code} className={p.met ? 'done' : ''}><span className="small">{p.label}{!p.met && <span className="muted"> — outstanding</span>}</span></li>)}</ul>
             </div>
           )}
-          {codes.includes('CLAIM') && <Button variant="primary" onClick={() => claim.run()} loading={claim.loading}>Claim task</Button>}
+          {codes.includes('CLAIM') && <><Alert tone="info">This request is awaiting action from your role. Claim it first to unlock the permitted approval, recommendation, rejection or review actions.</Alert><Button variant="primary" className="block" onClick={() => claim.run()} loading={claim.loading}>Claim task to review & decide</Button></>}
           <ErrorAlert error={claim.error ?? release.error} />
           {decisionActions.length > 0 && (
             <div className="stack" style={{ ['--gap' as any]: '8px' }}>
+              <h4 style={{ margin: 0 }}>Available decisions</h4>
               {decisionActions.map((a: any) => (
                 <Button key={a.code} variant={['APPROVE', 'RECOMMEND', 'COMPLETE', 'VOTE', 'RECORD_DECISION'].includes(a.code) ? 'primary' : a.code === 'DECLINE' ? 'danger' : undefined} className="block"
                   disabled={['APPROVE', 'RECOMMEND', 'COMPLETE'].includes(a.code) && unmet.length > 0} onClick={() => setAction(a.code)}

@@ -4,6 +4,8 @@ import { Alert, Button, ErrorAlert, KV, Loading, PageHeader, Panel, Status, Tabs
 import { api } from '../../lib/api';
 import { dateTime, humanize } from '../../lib/format';
 import { DocumentList } from './parts/Documents';
+import { SeedFiConsentPanel } from './parts/SeedFiConsent';
+import { PericulumConsentPanel } from './parts/PericulumConsent';
 import { Threads } from './parts/Threads';
 import { AccountTab, ConditionsTab, OfferTab } from './parts/Offer';
 
@@ -68,6 +70,8 @@ export default function FacilityDetail() {
             </Alert>}
             {f.status === 'OFFER_ISSUED' && <Alert tone="info" title="Your offer letter is ready"><Button size="sm" variant="primary" onClick={() => go('offer')}>Review offer</Button></Alert>}
             {f.status === 'DECLINED' && <Alert tone="danger" title="Your request was not approved">Your relationship manager will contact you to discuss the outcome and possible alternatives.</Alert>}
+            {f.customerId && <SeedFiConsentPanel facilityId={id} customerId={f.customerId} />}
+            {f.customerId && <PericulumConsentPanel facilityId={id} />}
             <Panel title="Request details">
               <KV items={[['Facility', d.product.name], ['Amount', f.amountText], ['Tenor', f.tenorMonths ? `${f.tenorMonths} months` : '—'], ['Payment', humanize(f.paymentFrequency)], ['Purpose', f.purpose], ['Source of payment', f.sourceOfPayment], ['Proposed security', f.proposedSecurity]]} />
             </Panel>

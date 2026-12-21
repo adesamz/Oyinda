@@ -45,6 +45,13 @@ const schema = z.object({
   CBA_MODE: integrationMode.default('mock'),
   IDENTITY_MODE: integrationMode.default('mock'),
   MESSAGING_MODE: integrationMode.default('mock'),
+  /** Demo-only Twilio SMS option. Email continues through mock_outbox. */
+  DEMO_SMS_PROVIDER: z.enum(['mock', 'twilio']).default('mock'),
+  TWILIO_ACCOUNT_SID: z.string().regex(/^AC[0-9a-f]{32}$/i).optional(),
+  TWILIO_AUTH_TOKEN: z.string().min(20).optional(),
+  TWILIO_FROM_NUMBER: z.string().regex(/^\+[1-9]\d{5,14}$/).optional(),
+  TWILIO_MESSAGING_SERVICE_SID: z.string().regex(/^MG[0-9a-f]{32}$/i).optional(),
+  TWILIO_TEST_RECIPIENT: z.string().regex(/^(?:0[789][01]\d{8}|\+234[789][01]\d{8})$/).optional(),
   AD_MODE: integrationMode.default('mock'),
   BUREAU_MODE: integrationMode.default('mock'),
   RARORAC_MODE: integrationMode.default('mock'),
@@ -90,7 +97,58 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
     const unset = (['APP_ENV', 'WEB_ORIGIN'] as const).filter((k) => !source[k]);
     if (unset.length) throw new Error(`Invalid configuration: ${unset.join(', ')} must be set explicitly in a deployed container`);
   }
+  // An isolated public demo must never connect to production, even after a deploy-time typo.
+  // The ref is required explicitly on the demo service. No fallback to an existing database.
+  if (source.DEMO_ISOLATION_REQUIRED === 'true') {
+    const kind = source.DEMO_DATABASE_PROVIDER ?? 'supabase';
+    if (env.APP_ENV !== 'staging' || source.SEED_DEMO_DATA !== 'true') {
+      throw new Error('DEMO isolation: APP_ENV=staging and SEED_DEMO_DATA=true are required');
+    }
+    const url = new URL(env.DATABASE_URL);
+    if (kind === 'render') {
+      // Pin BOTH the host identity and the database/user to the dedicated free Render instance.
+      // A mere hostname suffix such as render.com is not sufficient isolation.
+      const dbId = source.DEMO_RENDER_DATABASE_ID?.trim() ?? '';
+      if (!/^dpg-[a-z0-9-]+$/.test(dbId) || dbId === 'dpg-') {
+        throw new Error('DEMO isolation: DEMO_RENDER_DATABASE_ID is required');
+      }
+      if (url.hostname !== dbId && url.hostname !== `${dbId}.frankfurt-postgres.render.com` &&
+          url.hostname !== `${dbId}.frankfurt-postgres.render.com.`) {
+        throw new Error('DEMO isolation: DATABASE_URL host does not match the dedicated Render Postgres instance');
+      }
+      if (url.pathname !== '/credit360_demo_db' || decodeURIComponent(url.username) !== 'credit360_demo_db_user') {
+        throw new Error('DEMO isolation: Render database name and user must match the demo-only account');
+      }
+      if (env.SUPABASE_URL || env.SUPABASE_SERVICE_ROLE_KEY) {
+        throw new Error('DEMO isolation: production Supabase storage credentials are forbidden');
+      }
+    } else if (kind === 'supabase') {
+      const ref = source.DEMO_DATABASE_PROJECT_REF?.trim() ?? '';
+      if (!/^[a-z0-9]{20}$/.test(ref)) {
+        throw new Error('DEMO isolation: DEMO_DATABASE_PROJECT_REF must identify a separate Supabase project');
+      }
+      if (ref === 'buhofufmmhzpkpajxvwr') {
+        throw new Error('DEMO isolation: the existing Credit360 production database must not be used');
+      }
+      const direct = url.hostname === `db.${ref}.supabase.co`;
+      const pooler = url.hostname.endsWith('.pooler.supabase.com') && url.username === `postgres.${ref}`;
+      if (!direct && !pooler) {
+        throw new Error('DEMO isolation: DATABASE_URL is not connected to the expected staging database');
+      }
+      if (env.SUPABASE_URL && new URL(env.SUPABASE_URL).origin !== `https://${ref}.supabase.co`) {
+        throw new Error('DEMO isolation: SUPABASE_URL does not match the staging database');
+      }
+    } else {
+      throw new Error('DEMO isolation: unsupported database provider');
+    }
+  }
   if (env.APP_ENV === 'production' && env.DEMO_STAFF_PASSWORD) throw new Error('DEMO_STAFF_PASSWORD must not be set in production');
+  if (env.DEMO_SMS_PROVIDER === 'twilio') {
+    if (env.APP_ENV === 'production') throw new Error('Demo Twilio SMS transport must never be enabled in production');
+    if (!env.TWILIO_ACCOUNT_SID || !env.TWILIO_AUTH_TOKEN || !env.TWILIO_TEST_RECIPIENT || !(env.TWILIO_FROM_NUMBER || env.TWILIO_MESSAGING_SERVICE_SID)) {
+      throw new Error('Twilio demo requires account SID, auth token, a verified sender and an allowlisted test recipient');
+    }
+  }
   if (env.STORAGE_BACKEND === 'supabase' && (!env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY)) {
     throw new Error('STORAGE_BACKEND=supabase requires SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY');
   }

@@ -12,6 +12,7 @@ export default function App() {
       <Route path="/" element={L(() => import('./pages/public/Welcome'))} />
       <Route path="/onboarding" element={L(() => import('./pages/public/Onboarding'))} />
       <Route path="/login" element={L(() => import('./pages/public/CustomerLogin'))} />
+      <Route path="/recover-account" element={L(() => import('./pages/public/RecoverAccount'))} />
       <Route path="/verify-email" element={L(() => import('./pages/public/VerifyEmail'))} />
       <Route path="/invite" element={L(() => import('./pages/public/AcceptInvite'))} />
       <Route path="/staff/login" element={L(() => import('./pages/public/StaffLogin'))} />
@@ -30,7 +31,8 @@ export default function App() {
       </Route>
 
       <Route path="/work" element={<WorkShell />}>
-        <Route index element={L(() => import('./pages/work/Tasks'))} />
+        <Route index element={L(() => import('./pages/work/Dashboard'))} />
+        <Route path="tasks" element={L(() => import('./pages/work/Tasks'))} />
         <Route path="queue" element={L(() => import('./pages/work/Tasks'))} />
         <Route path="tasks/:taskId" element={L(() => import('./pages/work/TaskRedirect'))} />
         <Route path="facilities" element={L(() => import('./pages/work/Facilities'))} />

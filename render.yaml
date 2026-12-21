@@ -26,6 +26,21 @@ services:
         value: "false"        # the web app is served by Vercel; this address is API only
       - key: SEED_DEMO_DATA
         value: "true"         # DEMO users and data, once; skipped when present
+      # Start-up guard: refuse to run against any database but this staging Supabase project (never the bank's
+      # production project). Change the ref only if staging moves to another Supabase project.
+      - key: DEMO_ISOLATION_REQUIRED
+        value: "true"
+      - key: DEMO_DATABASE_PROVIDER
+        value: supabase
+      - key: DEMO_DATABASE_PROJECT_REF
+        value: qaavvxuzlplhdqkxsiib
+      - key: DEMO_SMS_PROVIDER
+        value: mock           # sign-in codes go to mock_outbox, never a real phone
+      # SeedFi / Periculum: deliberately NOT set here (Render re-applies this file on sync and would undo dashboard
+      # changes). Unset = off. Set them under Environment in the dashboard, see docs/deploy-staging-vercel.md §11:
+      #   SEEDFI_STAGING_APPROVED, SEEDFI_API_KEY, SEEDFI_TEST_APPLICANT_JSON, SEEDFI_TEST_BVNS, SEEDFI_REAL_STAGING_APPROVED
+      #   PERICULUM_STAGING_APPROVED, PERICULUM_CLIENT_ID, PERICULUM_CLIENT_SECRET, PERICULUM_AUTH_URL,
+      #   PERICULUM_BASE_URL, PERICULUM_REAL_STAGING_APPROVED
       # The Vercel address of the web app, exactly as the browser shows it, no trailing slash, e.g.
       # https://credit360-staging.vercel.app. Used for the CSRF origin check and in activation / invitation links.
       - key: WEB_ORIGIN

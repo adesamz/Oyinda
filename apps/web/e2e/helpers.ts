@@ -33,6 +33,14 @@ function decryptField(tok: string) {
   d.setAuthTag(Buffer.from(tag!, 'base64url'));
   return Buffer.concat([d.update(Buffer.from(ct!, 'base64url')), d.final()]).toString();
 }
+/** Read the synthetic customer authenticator, resetting replay state for isolated browser scenarios. */
+export async function customerSecret(email: string) {
+  await sql('UPDATE customer_user SET mfa_last_step=NULL WHERE lower(email)=lower($1)', [email]);
+  const r = await sql('SELECT mfa_secret_enc, mfa_pending_secret_enc FROM customer_user WHERE lower(email)=lower($1)', [email]);
+  const encrypted = r[0]?.mfa_secret_enc ?? r[0]?.mfa_pending_secret_enc;
+  return encrypted ? decryptField(encrypted) : null;
+}
+
 export async function staffSecret(username: string) {
   await sql('UPDATE app_user SET mfa_last_step=NULL WHERE ad_username=$1', [username]);
   const r = await sql('SELECT mfa_secret_enc, mfa_pending_secret_enc FROM app_user WHERE ad_username=$1', [username]);

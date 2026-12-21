@@ -89,6 +89,14 @@ export default function Application() {
     window.scrollTo({ top: 0 });
   });
   const saveLater = useAction(async () => { clearTimeout(timer.current); await patch({ step }); nav('/portal'); });
+  // Customers can revisit earlier sections from final review without submitting.
+  // Persist unsaved draft edits first, and never mark a skipped section complete.
+  const goToStep = useAction(async (target: string) => {
+    clearTimeout(timer.current);
+    if (dirty) await patch({ step });
+    setStep(target);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  });
 
   if (q.isLoading || !v) return q.error ? <ErrorAlert error={q.error} /> : <Loading rows={6} />;
   const d = q.data;
@@ -120,7 +128,7 @@ export default function Application() {
             const meta = d.steps.find((x: any) => x.key === s.key);
             const done = s.key === 'IDENTITY' ? meta?.issues === 0 : meta?.completed;
             const cls = s.key === step ? 'current' : reworkSections.has(s.key) || (s.key === 'IDENTITY' && meta?.issues > 0 && meta?.completed) ? 'attention' : done ? 'done' : '';
-            return <li key={s.key} className={cls} aria-current={s.key === step ? 'step' : undefined}><button onClick={() => setStep(s.key)}>{s.label}</button></li>;
+            return <li key={s.key} className={cls} aria-current={s.key === step ? 'step' : undefined}><button type="button" disabled={goToStep.loading} onClick={() => void goToStep.run(s.key)}>{s.label}</button></li>;
           })}
         </ol>
       </nav>
@@ -131,6 +139,13 @@ export default function Application() {
             <Button variant="ghost" onClick={() => saveLater.run()} loading={saveLater.loading}>Save and continue later</Button>
             <Button variant="primary" onClick={() => next.run()} loading={next.loading}>Save and continue</Button>
           </div>)}>
+          {step === 'REVIEW' && (
+            <div className="row" style={{ gap: 12, flexWrap: 'wrap', marginBottom: 12 }}>
+              <Button variant="ghost" disabled={goToStep.loading} loading={goToStep.loading} onClick={() => void goToStep.run('IDENTITY')}>← Back to Verify Identity</Button>
+              <Button variant="ghost" disabled={goToStep.loading} onClick={() => void goToStep.run('DOCUMENTS')}>← Previous: Documents</Button>
+            </div>
+          )}
+          {goToStep.error ? <ErrorAlert error={goToStep.error} title="Could not save changes before navigating" /> : null}
           <p className="muted small">{STEP_HELP[step]}</p>
           {next.error && !(next.error instanceof ApiError && next.error.code === 'STEP_INCOMPLETE') ? <ErrorAlert error={next.error} /> : null}
           {next.error instanceof ApiError && next.error.code === 'STEP_INCOMPLETE' && <Alert tone="danger" title="Some fields in this section need attention." />}

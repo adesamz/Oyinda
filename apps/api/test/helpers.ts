@@ -94,11 +94,11 @@ export async function lastLinkToken(email: string): Promise<string> {
  * Onboard a demo customer through the real SWR journey: account number + name + role → OTP to the CBA phone and e-mail →
  * password (username = CBA e-mail) → terms → welcome e-mail link. `email` must be the e-mail registered on the CBA.
  */
-export async function onboardCustomer(a: FastifyInstance, accountNumber: string, email: string, phone: string): Promise<Client> {
+export async function onboardCustomer(a: FastifyInstance, accountNumber: string, email: string, _phone: string): Promise<Client> {
   const c = new Client(a);
-  const s = await c.post('/api/onboarding/start', { accountNumber, fullName: 'Demo Treasurer', roleInCompany: 'Group Treasurer' });
+  const s = await c.post('/api/onboarding/start', { accountNumber, fullName: 'Demo Treasurer', roleInCompany: 'Group Treasurer', channel: 'EMAIL', contact: email });
   if (s.status !== 200) throw new Error(`onboarding start failed: ${JSON.stringify(s.body)}`);
-  const v = await c.post('/api/onboarding/verify-otp', { code: await lastOtp(phone) });
+  const v = await c.post('/api/onboarding/verify-otp', { code: await lastOtp(email) });
   if (v.status !== 200) throw new Error(`onboarding verify failed: ${JSON.stringify(v.body)}`);
   if (v.body.data.username !== email) throw new Error(`expected username ${email}, got ${v.body.data.username}`);
   const done = await c.post('/api/onboarding/complete', { password: CUSTOMER_PASSWORD, acceptTerms: true, privacyConsent: true, termsVersion: v.body.data.terms.version });
@@ -106,6 +106,16 @@ export async function onboardCustomer(a: FastifyInstance, accountNumber: string,
   const ev = await c.post('/api/auth/customer/email/verify-link', { token: await lastLinkToken(email) });
   if (ev.status !== 200) throw new Error(`email verify failed: ${JSON.stringify(ev.body)}`);
   return c;
+}
+
+/** Test-only synthetic customer TOTP; simulate a fresh time window for integration tests. */
+export async function customerTotp(email: string): Promise<string> {
+  const rows = await q<{ mfa_secret_enc: string | null; mfa_pending_secret_enc: string | null }>(
+    db(), 'SELECT mfa_secret_enc, mfa_pending_secret_enc FROM customer_user WHERE lower(email)=lower($1)', [email]);
+  const encrypted = rows[0]?.mfa_secret_enc ?? rows[0]?.mfa_pending_secret_enc;
+  if (!encrypted) throw new Error('Customer demo authenticator was not enrolled or prepared');
+  await q(db(), 'UPDATE customer_user SET mfa_last_step=NULL WHERE lower(email)=lower($1)', [email]);
+  return hotp(decryptField(encrypted), totpStep());
 }
 
 /** Rewind the OTP send throttle so tests can request codes back-to-back. */
@@ -140,7 +150,8 @@ export async function customerLogin(a: FastifyInstance, email: string, phone: st
   const c = new Client(a);
   const s = await c.post('/api/auth/customer/login/start', { email, password: CUSTOMER_PASSWORD });
   if (s.status !== 200) throw new Error(`login start failed for ${email}: ${JSON.stringify(s.body)}`);
-  const r = await c.post('/api/auth/customer/login/verify', { email, challengeId: s.body.data.challengeId, code: await lastOtp(phone) });
+  const code = s.body.data.method === 'SMS' ? await lastOtp(phone) : await customerTotp(email);
+  const r = await c.post('/api/auth/customer/login/verify', { email, challengeId: s.body.data.challengeId, code });
   if (r.status !== 200) throw new Error(`login failed for ${email}: ${JSON.stringify(r.body)}`);
   return c;
 }

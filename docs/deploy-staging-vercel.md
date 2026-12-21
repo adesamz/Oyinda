@@ -292,3 +292,38 @@ sign-in at the MFA step unless `SMOKE_COMPLETE_MFA=1` (only for a throwaway staf
 
 Before every risky change: export the Render environment (Environment → copy) to the password manager and take a
 Supabase backup.
+
+## 11. SeedFi and Periculum on staging
+
+Merged from `pmtoje/Oyinda` branch `demo/credit360-seedfi-periculum` (adds migrations 0017 customer authenticator,
+0018 SeedFi scores, 0019 Periculum analytics). Background and contract notes: `docs/seedfi-periculum-staging-integration.md`,
+`docs/seedfi-credit360-completion-handoff.md`.
+
+**What it does today**
+
+| Provider | Built | Not built yet |
+|---|---|---|
+| SeedFi | Seed Score: customer consent (versioned, revocable), staff score request, score history kept apart from bureau checks, synthetic-identity test path | Loan disbursement, repayment tracking, co-lending (needs SeedFi's loan-engine API spec) |
+| Periculum | Business statement analytics (OAuth client credentials): customer disclosure consent, staff "analyse validated statements", results as advisory metrics | Credit score / bureau, affordability decision |
+
+Provider results are **advisory only**: never a decision basis, never auto-approval.
+
+**Switches** (Render → `credit360-staging-api` → Environment; unset = off; never put them in `render.yaml`):
+
+| Variable | Effect |
+|---|---|
+| `SEEDFI_API_KEY` | SeedFi staging key (secret) |
+| `SEEDFI_STAGING_APPROVED=true` | Enables the SeedFi client. Host is fixed to `https://stg-loan-engine.theseedfi.com` |
+| `SEEDFI_TEST_APPLICANT_JSON`, `SEEDFI_TEST_BVNS` | SeedFi-issued synthetic identities for the connectivity test (never real BVNs) |
+| `SEEDFI_REAL_STAGING_APPROVED=true` | Allows scoring real applicants. **Only with written bank approval** |
+| `PERICULUM_CLIENT_ID`, `PERICULUM_CLIENT_SECRET` | Periculum Insights OAuth credentials (secret) |
+| `PERICULUM_AUTH_URL`, `PERICULUM_BASE_URL` | Provider-confirmed HTTPS staging token URL and API base |
+| `PERICULUM_STAGING_APPROVED=true` | Enables the Periculum client |
+| `PERICULUM_REAL_STAGING_APPROVED=true` | Allows sending validated statement transactions. **Only with written bank approval** and customer consent |
+
+**Isolation guard** (`render.yaml`): `DEMO_ISOLATION_REQUIRED=true`, `DEMO_DATABASE_PROVIDER=supabase`,
+`DEMO_DATABASE_PROJECT_REF=qaavvxuzlplhdqkxsiib`. The API refuses to start against any other database, including the
+bank's production project.
+
+**Sign-in change:** on staging, demo customers sign in with an authenticator app (QR on first sign-in) instead of an SMS
+code; real customers keep SMS.

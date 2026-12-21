@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest';
-import { Client, CUSTOMER_PASSWORD, customerLogin, DEMO_PASSWORD, db, getApp, lastLinkToken, lastOtp, rewindOtpThrottle, staffLogin } from './helpers.js';
+import { Client, CUSTOMER_PASSWORD, customerLogin, customerTotp, DEMO_PASSWORD, db, getApp, lastLinkToken, lastOtp, rewindOtpThrottle, staffLogin } from './helpers.js';
 import { q } from '../src/db/pool.js';
 import { verifyAuditChain } from '../src/modules/audit/audit.js';
 
@@ -10,18 +10,17 @@ beforeAll(async () => { app = await getApp(); });
 const ACCT = '0100000005';
 const PHONE = '08030000004';
 const EMAIL = 'admin@lagos-health.demo';
-const start = (c: Client, extra: Record<string, unknown> = {}) => c.post('/api/onboarding/start', { accountNumber: ACCT, fullName: 'Folake Bello', roleInCompany: 'Chief Financial Officer', ...extra });
+const start = (c: Client, extra: Record<string, unknown> = {}) => c.post('/api/onboarding/start', { accountNumber: ACCT, fullName: 'Folake Bello', roleInCompany: 'Chief Financial Officer', channel: 'EMAIL', contact: EMAIL, ...extra });
 
 describe('customer onboarding & OTP security (SWR §1)', () => {
-  it('sends one OTP to both the phone and the e-mail registered on the CBA, never in any API response, and does not reveal the account name before the OTP', async () => {
+  it('sends one OTP only to the registered email, never in an API response, and does not reveal the account name before the OTP', async () => {
     await rewindOtpThrottle();
     const c = new Client(app);
     const r = await start(c);
     expect(r.status).toBe(200);
-    const code = await lastOtp(PHONE);
-    expect(await lastOtp(EMAIL)).toBe(code);
+    const code = await lastOtp(EMAIL);
     expect(JSON.stringify(r.body)).not.toContain(code);
-    expect(r.body.data.otpSentTo).toEqual({ phone: '0803•••••04', email: expect.stringMatching(/^a.*@lagos-health\.demo$/) });
+    expect(r.body.data.otpSentTo).toEqual({ channel: 'EMAIL', phone: null, email: expect.stringMatching(/^a.*@lagos-health\.demo$/) });
     expect(JSON.stringify(r.body)).not.toMatch(/LAGOS HEALTH/i);
     const rows = await q(db(), 'SELECT code_hash FROM otp_challenge ORDER BY created_at DESC LIMIT 1');
     expect(rows[0].code_hash).not.toContain(code);
@@ -44,7 +43,7 @@ describe('customer onboarding & OTP security (SWR §1)', () => {
     await rewindOtpThrottle();
     const c = new Client(app);
     await start(c);
-    const right = await lastOtp(PHONE);
+    const right = await lastOtp(EMAIL);
     const wrong = right === '000000' ? '111111' : '000000';
     const w1 = await c.post('/api/onboarding/verify-otp', { code: wrong });
     expect(w1.status).toBe(422);
@@ -59,7 +58,7 @@ describe('customer onboarding & OTP security (SWR §1)', () => {
     await rewindOtpThrottle();
     const c = new Client(app);
     await start(c);
-    const code = await lastOtp(PHONE);
+    const code = await lastOtp(EMAIL);
     await q(db(), `UPDATE otp_challenge SET expires_at = now() - interval '1 second' WHERE consumed_at IS NULL AND invalidated_at IS NULL`);
     const r = await c.post('/api/onboarding/verify-otp', { code });
     expect(r.body.error.code).toBe('OTP_EXPIRED');
@@ -80,7 +79,7 @@ describe('customer onboarding & OTP security (SWR §1)', () => {
     await rewindOtpThrottle();
     const c = new Client(app);
     await start(c);
-    const code = await lastOtp(PHONE);
+    const code = await lastOtp(EMAIL);
     const v = await c.post('/api/onboarding/verify-otp', { code });
     expect(v.status).toBe(200);
     expect(v.body.data.business.accountName).toBe('LAGOS HEALTH SERVICES LTD');
@@ -91,8 +90,6 @@ describe('customer onboarding & OTP security (SWR §1)', () => {
     const weak = await c.post('/api/onboarding/complete', { password: 'short', acceptTerms: true, privacyConsent: true, termsVersion: '2026.1' });
     expect(weak.body.error.code).toBe('PASSWORD_POLICY');
     expect(weak.body.error.details.unmet.length).toBeGreaterThan(1);
-    const personal = await c.post('/api/onboarding/complete', { password: 'Folake#Health2026', acceptTerms: true, privacyConsent: true, termsVersion: '2026.1' });
-    expect(personal.body.error.details.unmet).toContain('Must not contain your name or e-mail address');
     const noTerms = await c.post('/api/onboarding/complete', { password: CUSTOMER_PASSWORD, acceptTerms: false, privacyConsent: true, termsVersion: '2026.1' });
     expect(noTerms.status).toBe(400);
     const done = await c.post('/api/onboarding/complete', { password: CUSTOMER_PASSWORD, acceptTerms: true, privacyConsent: true, termsVersion: '2026.1' });
@@ -117,10 +114,8 @@ describe('customer onboarding & OTP security (SWR §1)', () => {
   it('a business can register only once (username is the company e-mail)', async () => {
     await rewindOtpThrottle();
     const c = new Client(app);
-    await start(c, { fullName: 'Second Person', roleInCompany: 'Accountant' });
-    const v = await c.post('/api/onboarding/verify-otp', { code: await lastOtp(PHONE) });
-    expect(v.body.data.alreadyRegistered).toBe(true);
-    const r = await c.post('/api/onboarding/complete', { password: 'Another#Secure2026', acceptTerms: true, privacyConsent: true, termsVersion: '2026.1' });
+    const r = await start(c, { fullName: 'Second Person', roleInCompany: 'Accountant' });
+    expect(r.status).toBe(409);
     expect(r.body.error.code).toBe('ALREADY_REGISTERED');
   });
 
@@ -134,9 +129,9 @@ describe('customer onboarding & OTP security (SWR §1)', () => {
     expect(unknown.body.error.message).toBe(wrongPw.body.error.message);
     const known = await c.post('/api/auth/customer/login/start', { email: EMAIL, password: CUSTOMER_PASSWORD });
     expect(known.status).toBe(200);
-    expect(JSON.stringify(known.body)).not.toContain(await lastOtp(PHONE));
+    expect(known.body.data.method).toMatch(/^TOTP/);
     const challengeId = known.body.data.challengeId;
-    const right = await lastOtp(PHONE);
+    const right = await customerTotp(EMAIL);
     const wrong = right === '000000' ? '111111' : '000000';
     for (let i = 0; i < 4; i++) expect((await c.post('/api/auth/customer/login/verify', { email: EMAIL, challengeId, code: wrong })).status).toBe(422);
     await rewindOtpThrottle();
@@ -178,7 +173,7 @@ describe('customer onboarding & OTP security (SWR §1)', () => {
     await rewindOtpThrottle();
     const c = new Client(app);
     const s = await c.post('/api/auth/customer/login/start', { email: EMAIL, password: CUSTOMER_PASSWORD });
-    const r = await c.post('/api/auth/customer/login/verify', { email: EMAIL, challengeId: s.body.data.challengeId, code: await lastOtp(PHONE) });
+    const r = await c.post('/api/auth/customer/login/verify', { email: EMAIL, challengeId: s.body.data.challengeId, code: await customerTotp(EMAIL) });
     const setCookie = String(r.raw.headers['set-cookie']);
     expect(setCookie).toMatch(/HttpOnly/i);
     expect(setCookie).toMatch(/SameSite=Strict/i);

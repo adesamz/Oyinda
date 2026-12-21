@@ -30,6 +30,7 @@ export function CreditTab({ id, customerId }: { id: string; customerId: string }
                   <td className="num">{money(b.totalOutstandingMinor, 'NGN', { compact: true })}</td><td className="small">{dateTime(b.requestedAt)}{b.reportReference && <div className="xs muted mono">{b.reportReference}</div>}</td></tr>))}</tbody></table></div>)}</QueryState>
         </Panel>
       </Section>
+      <ProviderIntelligencePanel id={id} />
       <Section title="Aggregate exposure & Single Obligor Limit" sub="Computed and enforced by the server from core banking and approved Credit360 pipeline."
         actions={can('exposure.compute') && <Button size="sm" variant="primary" onClick={() => compute.run()} loading={compute.loading}>{e ? 'Recompute' : 'Compute exposure'}</Button>}>
         <ErrorAlert error={compute.error} />
@@ -265,5 +266,92 @@ export function EsTab({ id }: { id: string }) {
         </div>
       );
     }}</QueryState>
+  );
+}
+
+
+function ProviderIntelligencePanel({ id }: { id: string }) {
+  const { can } = useAuth();
+  const allowed = can('bureau.request') || can('financials.validate') || can('risk.assess');
+  const preview = useFac<any>(id, 'credit-intelligence-preview', `/api/facilities/${id}/credit-intelligence`, allowed);
+  const providerStatus = useFac<any[]>(id, 'provider-status', '/api/credit-intelligence/provider-status', allowed);
+  const refresh = useRefresh(id);
+  const runSynthetic = useAction(async () => { await api.post(`/api/facilities/${id}/seedfi-synthetic-check`, {}); await refresh(); });
+  const scores = useFac<any[]>(id, 'seedfi-score-history', `/api/facilities/${id}/seedfi-scores`, allowed);
+  const consents = useFac<any[]>(id, 'seedfi-consent-status', `/api/facilities/${id}/seedfi-consent-status`, can('bureau.request'));
+  const [seedfiParty, setSeedfiParty] = useState('');
+  const runApplicant = useAction(async () => { await api.post(`/api/facilities/${id}/seedfi-scores`, { partyId: seedfiParty }); await refresh(); });
+
+  const periculumStatus = useFac<any>(id, 'periculum-status', `/api/facilities/${id}/periculum-status`, can('financials.validate'));
+  const periculumResults = useFac<any[]>(id, 'periculum-checks', `/api/facilities/${id}/periculum-checks`, allowed);
+  const runPericulum = useAction(async () => { await api.post(`/api/facilities/${id}/periculum-checks`, {}); await refresh(); });
+  const periculumReady = can('financials.validate') && periculumStatus.data?.consentRecorded &&
+    periculumStatus.data?.stagingConfigured && periculumStatus.data?.eligibleTransactionCount > 0 &&
+    periculumStatus.data?.validatedStatementCount === periculumStatus.data?.statementCount;
+
+  const testEnabled = can('bureau.request') && providerStatus.data?.some((s: any) => s.provider === 'SeedFi' && s.syntheticStagingEnabled === true);
+  if (!allowed) return null;
+  const p = preview.data;
+  return (
+    <Section title="SeedFi and Periculum integration readiness"
+      sub="Provider readiness and existing internal analysis. Only the explicitly labelled synthetic staging test can call SeedFi.">
+      <QueryState q={preview}>{() => p && (
+        <div className="stack">
+          {testEnabled && <Panel title="SeedFi staging connection test">
+            <p className="small muted">Runs only a vendor-approved synthetic identity configured on the staging server. No applicant data is sent and the result cannot approve financing.</p>
+            <Button size="sm" variant="primary" loading={runSynthetic.loading} onClick={() => runSynthetic.run()}>Run synthetic SeedFi check</Button>
+            <ErrorAlert error={runSynthetic.error} />
+          </Panel>}
+          <Alert tone="info" title="SeedFi is advisory, not a bureau report">
+            SeedFi scores are tracked separately from credit bureau checks. Real applicant calls require recorded customer consent, validated details and staging authorisation.
+          </Alert>
+          {can('bureau.request') && <Panel title="SeedFi score for an authorised applicant">
+            <SelectInput label="Applicant" value={seedfiParty} onChange={(e) => setSeedfiParty(e.target.value)}
+              placeholder="Select a promoter" options={(consents.data ?? []).map((v:any) => ({ value: v.partyId, label: `${v.name} · ${v.consentRecorded ? 'consent recorded' : 'consent missing'} · ${v.identityReady ? 'identity ready' : 'identity incomplete'}` }))} />
+            <div className="row"><Button size="sm" variant="primary" loading={runApplicant.loading}
+              disabled={!seedfiParty || !(consents.data ?? []).some((v:any) => v.partyId === seedfiParty && v.consentRecorded && v.identityReady)}
+              onClick={() => runApplicant.run()}>Request SeedFi score (staging)</Button></div>
+            <ErrorAlert error={runApplicant.error} />
+            <p className="xs muted">The authorised customer must record SeedFi-specific consent first. Staging API requests remain disabled until the bank authorises real applicant checks.</p>
+          </Panel>}
+          <Panel title="SeedFi score history">
+            {!scores.data?.length ? <p className="small muted">No SeedFi Seed Scores recorded for this facility.</p> :
+              <div className="table-wrap"><table className="data"><thead><tr><th>Type</th><th>Status</th><th>Reviewed score</th><th>Overall score</th><th>Recorded</th></tr></thead>
+                <tbody>{scores.data.map((s:any) => <tr key={s.id}><td>{s.synthetic ? 'Synthetic test' : 'Applicant staging'}</td><td><Status value={s.status}/></td>
+                  <td>{s.reviewedScore ?? '—'}</td><td>{s.overallScore ?? '—'}</td><td>{dateTime(s.requestedAt)}</td></tr>)}</tbody>
+              </table></div>}
+          </Panel>
+          {can('financials.validate') && <Panel title="Periculum Insights — validated transaction analytics">
+            <p className="small muted">A separate business disclosure permission is required. The request uses only the facility's validated NGN statements and remains disabled until OAuth staging access and bank approval are configured.</p>
+            <div className="row">
+              <Status value={periculumStatus.data?.consentRecorded ? 'COMPLETED' : 'PENDING'} label={periculumStatus.data?.consentRecorded ? 'Consent recorded' : 'Consent required'} />
+              <span className="small muted">{periculumStatus.data?.validatedStatementCount ?? 0} validated of {periculumStatus.data?.statementCount ?? 0} statements · {periculumStatus.data?.eligibleTransactionCount ?? 0} eligible transactions</span>
+            </div>
+            <Button size="sm" variant="primary" disabled={!periculumReady} loading={runPericulum.loading} onClick={() => runPericulum.run()}>
+              Request Periculum analytics (staging)
+            </Button>
+            <ErrorAlert error={runPericulum.error} />
+            {!periculumResults.data?.length ? <p className="small muted">No external Periculum results have been received.</p> :
+              <div className="table-wrap"><table className="data"><thead><tr><th>Status</th><th>Average monthly inflows</th><th>Average monthly outflows</th><th>Transactions</th><th>Date</th></tr></thead>
+                <tbody>{periculumResults.data.map((v:any) => <tr key={v.id}><td><Status value={v.status} /></td>
+                  <td>{v.averageMonthlyCredits === null ? '—' : money(Math.round(v.averageMonthlyCredits * 100))}</td>
+                  <td>{v.averageMonthlyDebits === null ? '—' : money(Math.round(v.averageMonthlyDebits * 100))}</td>
+                  <td>{v.transactionCount}</td><td>{dateTime(v.createdAt)}</td></tr>)}</tbody></table></div>}
+            <p className="xs muted">Periculum results are external advisory analytics, never internal statement analysis or an automatic credit decision.</p>
+          </Panel>}
+          <div className="grid cols-3">
+            <div className="metric"><div className="label">SeedFi</div><div className="value">{scores.data?.[0]?.reviewedScore ?? "—"}</div><div className="sub">{scores.data?.length ? (scores.data[0].synthetic ? "Latest synthetic test score" : "Latest staging applicant score") : "No SeedFi score recorded"}</div></div>
+            <div className="metric"><div className="label">Statement analytics</div><div className="value">{p.periculum?.summary?.monthsCovered ?? '—'}</div><div className="sub">Months analysed internally by Credit360</div></div>
+            <div className="metric"><div className="label">Statements validated</div><div className="value">{p.periculum?.validatedStatementCount ?? 0} / {p.periculum?.statementCount ?? 0}</div><div className="sub">Source: Credit360, not Periculum</div></div>
+          </div>
+          {p.periculum?.issues?.length > 0 && (
+            <Panel title="Existing statement analysis warnings">
+              <ul>{p.periculum.issues.map((issue: any, i: number) => <li key={i}>{issue.message}</li>)}</ul>
+            </Panel>
+          )}
+          <p className="xs muted">Development preview only. Neither simulated nor internal values constitute external provider confirmation or automated financing approval.</p>
+        </div>
+      )}</QueryState>
+    </Section>
   );
 }

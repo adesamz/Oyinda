@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test';
-import { lastOtp, sql, staffSecret, totp } from './helpers';
+import { lastOtp, sql, staffSecret, totp, customerSecret } from './helpers';
 import { e2eEnv } from './env';
 
 export const otpBox = (p: Page) => p.locator('input[inputmode="numeric"]').first();
@@ -13,7 +13,8 @@ export async function customerSignIn(page: Page, email: string, phone: string) {
   await page.getByLabel(/^Password/).fill(CUSTOMER_PASSWORD);
   await page.getByRole('button', { name: 'Continue' }).click();
   await expect(otpBox(page)).toBeVisible();
-  await otpBox(page).fill(await lastOtp(phone));
+  const secret = await customerSecret(email);
+  await otpBox(page).fill(secret ? totp(secret) : await lastOtp(phone));
   await page.getByRole('button', { name: 'Sign in' }).click();
   await page.waitForURL(/\/portal/);
 }
@@ -27,6 +28,7 @@ export async function staffSignIn(page: Page, username: string) {
   const secret = await staffSecret(username);
   await otpBox(page).fill(totp(secret!));
   await page.getByRole('button', { name: /verify|sign in|continue/i }).last().click();
-  await page.waitForURL(/\/work/);
+  // A staff session may resume an authorised admin deep link rather than the work dashboard.
+  await page.waitForURL((url) => /^\/(?:work|admin)(?:\/|$)/.test(url.pathname));
 }
 

@@ -11,7 +11,7 @@ _Generated from the route source by `pnpm --filter @gazelle/api docs:api`; a tes
 * **Access** below is the check made by the handler. "Staff + MFA" means a staff session that completed the second factor; permissions are listed in `docs/security-model.md`. Facility-scoped routes additionally enforce row-level visibility (own customer, assigned relationship manager, or a role that sees all).
 * **Idempotency:** facility creation, workflow actions and disbursements take an `idempotencyKey`; optimistic concurrency uses `rowVersion`.
 
-**194 endpoints** in 15 modules.
+**208 endpoints** in 15 modules.
 
 ## admin
 
@@ -84,6 +84,7 @@ _Generated from the route source by `pnpm --filter @gazelle/api docs:api`; a tes
 | GET | `/api/bank-statements/:sid/transactions` | Staff + MFA · `financials.edit` | — | `modules/analysis/statement-routes.ts:128` |
 | PATCH | `/api/bank-transactions/:tid` | Staff + MFA · `financials.edit` | Human validation of an uncertain transaction. Original raw description is retained. | `modules/analysis/statement-routes.ts:141` |
 | GET | `/api/collateral-types` | Signed in · further checks in the handler | — | `modules/analysis/credit-routes.ts:111` |
+| GET | `/api/credit-intelligence/provider-status` | Staff + MFA · any of `bureau.request`, `financials.validate`, `risk.assess` | — | `modules/analysis/credit-intelligence-routes.ts:15` |
 | GET | `/api/customers/:customerId/financial-statements` | Signed in · further checks in the handler | — | `modules/analysis/financial-routes.ts:44` |
 | POST | `/api/customers/:customerId/financial-statements` | Staff + MFA · `financials.edit` | — | `modules/analysis/financial-routes.ts:50` |
 | GET | `/api/facilities/:id/altbank-accounts` | Owning customer, or staff with access to the facility | The customer's own Alternative Bank accounts, for choosing a statement to spool. | `modules/analysis/statement-routes.ts:116` |
@@ -96,18 +97,30 @@ _Generated from the route source by `pnpm --filter @gazelle/api docs:api`; a tes
 | POST | `/api/facilities/:id/collateral` | Staff + MFA · `collateral.edit` | — | `modules/analysis/credit-routes.ts:131` |
 | PUT | `/api/facilities/:id/collateral/:cid` | Staff + MFA · `collateral.edit` | — | `modules/analysis/credit-routes.ts:139` |
 | DELETE | `/api/facilities/:id/collateral/:cid` | Staff + MFA · `collateral.edit` | — | `modules/analysis/credit-routes.ts:149` |
+| GET | `/api/facilities/:id/credit-intelligence` | Staff + MFA · any of `bureau.request`, `financials.validate`, `risk.assess` | — | `modules/analysis/credit-intelligence-routes.ts:28` |
 | GET | `/api/facilities/:id/es` | Staff + MFA | — | `modules/analysis/credit-routes.ts:291` |
 | PUT | `/api/facilities/:id/es` | Staff + MFA · any of `es.assess`, `es.checklist` | — | `modules/analysis/credit-routes.ts:303` |
 | GET | `/api/facilities/:id/exposure` | Staff + MFA | — | `modules/analysis/credit-routes.ts:73` |
 | POST | `/api/facilities/:id/exposure` | Staff + MFA · `exposure.compute` | — | `modules/analysis/credit-routes.ts:67` |
 | GET | `/api/facilities/:id/financial-analysis` | Staff + MFA | — | `modules/analysis/financial-routes.ts:130` |
 | POST | `/api/facilities/:id/financial-analysis` | Staff + MFA · `financials.validate` | Run (and freeze) the financial analysis for a facility using current ratio configuration. | `modules/analysis/financial-routes.ts:104` |
+| GET | `/api/facilities/:id/periculum-checks` | Staff + MFA | — | `modules/analysis/periculum-routes.ts:74` |
+| POST | `/api/facilities/:id/periculum-checks` | Staff + MFA · `financials.validate` | — | `modules/analysis/periculum-routes.ts:82` |
+| POST | `/api/facilities/:id/periculum-consent` | Customer user with portal right `SUBMIT_REQUESTS` | The business authorises disclosure of its validated bank transactions to Periculum. | `modules/analysis/periculum-routes.ts:31` |
+| POST | `/api/facilities/:id/periculum-consent/revoke` | Customer user with portal right `SUBMIT_REQUESTS` | — | `modules/analysis/periculum-routes.ts:45` |
+| GET | `/api/facilities/:id/periculum-status` | Staff + MFA · `financials.validate` | — | `modules/analysis/periculum-routes.ts:56` |
 | GET | `/api/facilities/:id/rarorac` | Staff + MFA | — | `modules/analysis/credit-routes.ts:282` |
 | POST | `/api/facilities/:id/rarorac` | Staff + MFA · `rarorac.compute` | — | `modules/analysis/credit-routes.ts:240` |
 | GET | `/api/facilities/:id/risk` | Staff + MFA | — | `modules/analysis/credit-routes.ts:162` |
 | POST | `/api/facilities/:id/risk-combined` | Staff + MFA · `risk.assess` | — | `modules/analysis/credit-routes.ts:219` |
 | POST | `/api/facilities/:id/risk-frr` | Staff + MFA · `risk.assess` | FRR from the latest frozen financial analysis. | `modules/analysis/credit-routes.ts:201` |
 | POST | `/api/facilities/:id/risk/:kind` | Staff + MFA · `risk.assess` | — | `modules/analysis/credit-routes.ts:176` |
+| POST | `/api/facilities/:id/seedfi-consent` | Customer user with portal right `SUBMIT_REQUESTS` | The customer's authorised portal representative records purpose-specific permission. | `modules/analysis/seedfi-score-routes.ts:33` |
+| GET | `/api/facilities/:id/seedfi-consent-status` | Staff + MFA · `bureau.request` | — | `modules/analysis/seedfi-score-routes.ts:72` |
+| POST | `/api/facilities/:id/seedfi-consent/revoke` | Customer user with portal right `SUBMIT_REQUESTS` | — | `modules/analysis/seedfi-score-routes.ts:50` |
+| GET | `/api/facilities/:id/seedfi-scores` | Staff + MFA | — | `modules/analysis/seedfi-score-routes.ts:63` |
+| POST | `/api/facilities/:id/seedfi-scores` | Staff + MFA · `bureau.request` | Intentionally gated OFF until explicitly approved in staging and a customer consent exists. | `modules/analysis/seedfi-score-routes.ts:87` |
+| POST | `/api/facilities/:id/seedfi-synthetic-check` | Staff + MFA · `bureau.request` | — | `modules/analysis/seedfi-synthetic-routes.ts:17` |
 | GET | `/api/facilities/:id/statement-analysis` | Staff + MFA | — | `modules/analysis/statement-routes.ts:191` |
 | POST | `/api/facilities/:id/statement-analysis` | Staff + MFA · `financials.validate` | — | `modules/analysis/statement-routes.ts:171` |
 | PUT | `/api/financial-statements/:id/lines` | Staff + MFA · `financials.edit` | — | `modules/analysis/financial-routes.ts:73` |
@@ -163,24 +176,24 @@ _Generated from the route source by `pnpm --filter @gazelle/api docs:api`; a tes
 
 | Method | Path | Access | Purpose | Source |
 | --- | --- | --- | --- | --- |
-| POST | `/api/auth/customer/email/send` | Customer user | — | `modules/identity/routes.ts:262` |
-| POST | `/api/auth/customer/email/verify-link` | Public · no session (own challenge / rate limits) | Public: the link in the welcome e-mail. Single use, expires after 48 hours. | `modules/identity/routes.ts:274` |
-| POST | `/api/auth/customer/login/start` | Public · no session (own challenge / rate limits) | — | `modules/identity/routes.ts:291` |
-| POST | `/api/auth/customer/login/verify` | Public · no session (own challenge / rate limits) | — | `modules/identity/routes.ts:316` |
-| POST | `/api/auth/logout` | Public · no session (own challenge / rate limits) | — | `modules/identity/routes.ts:498` |
-| GET | `/api/auth/me` | Signed in · further checks in the handler | — | `modules/identity/routes.ts:476` |
-| GET | `/api/auth/session` | Public · no session (own challenge / rate limits) | Session probe for the SPA: 200 with null when signed out (avoids noisy 401s before sign-in). | `modules/identity/routes.ts:471` |
-| POST | `/api/auth/session/keep-alive` | Signed in · further checks in the handler | "Stay signed in": an explicit activity that slides the idle window (never past the maximum session length). | `modules/identity/routes.ts:517` |
-| GET | `/api/auth/session/status` | Signed in · further checks in the handler | — | `modules/identity/routes.ts:512` |
-| GET | `/api/auth/sessions` | Signed in · further checks in the handler | — | `modules/identity/routes.ts:522` |
-| DELETE | `/api/auth/sessions/:id` | Signed in · further checks in the handler | — | `modules/identity/routes.ts:529` |
-| POST | `/api/auth/sessions/revoke-others` | Signed in · further checks in the handler | — | `modules/identity/routes.ts:540` |
-| POST | `/api/auth/staff/login` | Public · no session (own challenge / rate limits) | — | `modules/identity/routes.ts:351` |
-| POST | `/api/auth/staff/mfa/verify` | Signed in · further checks in the handler | — | `modules/identity/routes.ts:431` |
-| POST | `/api/auth/staff/password/change` | Staff + MFA | — | `modules/identity/routes.ts:422` |
-| POST | `/api/auth/staff/password/forgot` | Public · no session (own challenge / rate limits) | Self-service reset. Identical response whether or not the username exists. | `modules/identity/routes.ts:411` |
-| GET | `/api/auth/staff/password/link` | Public · no session (own challenge / rate limits) | — | `modules/identity/routes.ts:394` |
-| POST | `/api/auth/staff/password/set` | Public · no session (own challenge / rate limits) | — | `modules/identity/routes.ts:403` |
+| POST | `/api/auth/customer/email/send` | Customer user | — | `modules/identity/routes.ts:405` |
+| POST | `/api/auth/customer/email/verify-link` | Public · no session (own challenge / rate limits) | Public: the link in the welcome e-mail. Single use, expires after 48 hours. | `modules/identity/routes.ts:417` |
+| POST | `/api/auth/customer/login/start` | Public · no session (own challenge / rate limits) | — | `modules/identity/routes.ts:434` |
+| POST | `/api/auth/customer/login/verify` | Public · no session (own challenge / rate limits) | — | `modules/identity/routes.ts:478` |
+| POST | `/api/auth/logout` | Public · no session (own challenge / rate limits) | — | `modules/identity/routes.ts:705` |
+| GET | `/api/auth/me` | Signed in · further checks in the handler | — | `modules/identity/routes.ts:683` |
+| GET | `/api/auth/session` | Public · no session (own challenge / rate limits) | Session probe for the SPA: 200 with null when signed out (avoids noisy 401s before sign-in). | `modules/identity/routes.ts:678` |
+| POST | `/api/auth/session/keep-alive` | Signed in · further checks in the handler | "Stay signed in": an explicit activity that slides the idle window (never past the maximum session length). | `modules/identity/routes.ts:724` |
+| GET | `/api/auth/session/status` | Signed in · further checks in the handler | — | `modules/identity/routes.ts:719` |
+| GET | `/api/auth/sessions` | Signed in · further checks in the handler | — | `modules/identity/routes.ts:729` |
+| DELETE | `/api/auth/sessions/:id` | Signed in · further checks in the handler | — | `modules/identity/routes.ts:736` |
+| POST | `/api/auth/sessions/revoke-others` | Signed in · further checks in the handler | — | `modules/identity/routes.ts:747` |
+| POST | `/api/auth/staff/login` | Public · no session (own challenge / rate limits) | — | `modules/identity/routes.ts:538` |
+| POST | `/api/auth/staff/mfa/verify` | Signed in · further checks in the handler | — | `modules/identity/routes.ts:638` |
+| POST | `/api/auth/staff/password/change` | Staff + MFA | — | `modules/identity/routes.ts:629` |
+| POST | `/api/auth/staff/password/forgot` | Public · no session (own challenge / rate limits) | Self-service reset. Identical response whether or not the username exists. | `modules/identity/routes.ts:618` |
+| GET | `/api/auth/staff/password/link` | Public · no session (own challenge / rate limits) | — | `modules/identity/routes.ts:601` |
+| POST | `/api/auth/staff/password/set` | Public · no session (own challenge / rate limits) | — | `modules/identity/routes.ts:610` |
 | GET | `/api/customers/:customerId/identity` | Signed in · further checks in the handler | — | `modules/identity/verification-routes.ts:19` |
 | POST | `/api/customers/:customerId/parties/:partyId/identity/review` | Customer user with portal right `SUBMIT_REQUESTS` | Customer asks the Bank to review a difference (e.g. a known name change) instead of re-entering details. | `modules/identity/verification-routes.ts:39` |
 | POST | `/api/customers/:customerId/parties/:partyId/identity/verify` | Customer user with portal right `SUBMIT_REQUESTS` | "Verify your identity": BVN and/or NIN with date of birth and consent; runs the checks server-side. | `modules/identity/verification-routes.ts:25` |
@@ -189,12 +202,13 @@ _Generated from the route source by `pnpm --filter @gazelle/api docs:api`; a tes
 | POST | `/api/identity-reviews/:id/decide` | Staff + MFA · `identity.review` | — | `modules/identity/verification-routes.ts:76` |
 | POST | `/api/identity-reviews/:id/propose` | Staff + MFA · `identity.review` | — | `modules/identity/verification-routes.ts:68` |
 | POST | `/api/identity-reviews/:id/reveal` | Staff + MFA · `identity.review` | — | `modules/identity/verification-routes.ts:63` |
-| PUT | `/api/me/preferences` | Signed in · further checks in the handler | Display preferences saved on the user's account (theme follows the user between devices). | `modules/identity/routes.ts:490` |
-| POST | `/api/onboarding/complete` | Public · no session (own challenge / rate limits) | — | `modules/identity/routes.ts:175` |
-| GET | `/api/onboarding/password-policy` | Public · no session (own challenge / rate limits) | — | `modules/identity/routes.ts:64` |
-| POST | `/api/onboarding/resend-otp` | Public · no session (own challenge / rate limits) | — | `modules/identity/routes.ts:119` |
-| POST | `/api/onboarding/start` | Public · no session (own challenge / rate limits) | — | `modules/identity/routes.ts:69` |
-| POST | `/api/onboarding/verify-otp` | Public · no session (own challenge / rate limits) | — | `modules/identity/routes.ts:133` |
+| PUT | `/api/me/preferences` | Signed in · further checks in the handler | Display preferences saved on the user's account (theme follows the user between devices). | `modules/identity/routes.ts:697` |
+| POST | `/api/onboarding/complete` | Public · no session (own challenge / rate limits) | — | `modules/identity/routes.ts:309` |
+| POST | `/api/onboarding/demo-recover` | Public · no session (own challenge / rate limits) | Staging synthetic-customer recovery only. A new TOTP enrollment is NOT sufficient to prove real-world identity and must never unlock real accounts. Requires a short-lived onboarding session with its OTP already verified. | `modules/identity/routes.ts:278` |
+| GET | `/api/onboarding/password-policy` | Public · no session (own challenge / rate limits) | — | `modules/identity/routes.ts:79` |
+| POST | `/api/onboarding/resend-otp` | Public · no session (own challenge / rate limits) | — | `modules/identity/routes.ts:194` |
+| POST | `/api/onboarding/start` | Public · no session (own challenge / rate limits) | — | `modules/identity/routes.ts:84` |
+| POST | `/api/onboarding/verify-otp` | Public · no session (own challenge / rate limits) | — | `modules/identity/routes.ts:211` |
 
 ## notifications
 

@@ -18,7 +18,15 @@ export class MockCoreBanking implements CoreBankingAdapter {
     return p ? { cbaCustomerId: p.cbaCustomerId, fullName: p.fullName, dateOfBirth: p.dateOfBirth } : null;
   }
   async findByAccountNumber(accountNumber: string) {
-    return DEMO_CBA_CUSTOMERS.find((c) => c.accounts.some((a) => a.accountNumber === accountNumber)) ?? null;
+    const customer = DEMO_CBA_CUSTOMERS.find((c) => c.accounts.some((a) => a.accountNumber === accountNumber));
+    if (!customer) return null;
+    // A test operator may register a personal phone for the one sandbox company
+    // through a server-only environment variable. Never store it in public GitHub.
+    const testPhone = process.env.DEMO_ONBOARDING_TEST_PHONE;
+    if (accountNumber === '0100000001' && process.env.APP_ENV !== 'production' && testPhone && /^0[789][01]\d{8}$/.test(testPhone)) {
+      return { ...customer, registeredPhone: testPhone };
+    }
+    return customer;
   }
   async getExposure(cbaCustomerId: string) {
     return DEMO_EXPOSURE[cbaCustomerId] ?? { lines: [], groupLines: [] };

@@ -207,14 +207,10 @@ describe('first-administrator bootstrap', () => {
 });
 
 describe('start-up initialisation', () => {
-  it('refuses DEMO data in production but still prepares the database', async () => {
-    const lines: string[] = [];
+  it('refuses a production deployment connected to a DEMO database', async () => {
     setEnv({ APP_ENV: 'production' });
     try {
-      const r = await initialise({ seedDemo: true }, (l) => lines.push(l));
-      expect(r.ok).toBe(true);
+      await expect(initialise({ seedDemo: true }, () => undefined)).rejects.toThrow(/Production database isolation check failed/);
     } finally { setEnv({ APP_ENV: saved.APP_ENV }); }
-    expect(lines.join('\n')).toMatch(/REFUSED/);
-    expect(await maybe(db(), `SELECT status FROM initialisation_state WHERE stage='demo'`)).toEqual({ status: 'SKIPPED' });
   });
 });

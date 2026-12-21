@@ -49,5 +49,12 @@ export function verifyTotp(secret: string, code: string, lastUsedStep: number | 
   return null;
 }
 
-export const otpauthUri = (secret: string, account: string) =>
-  `otpauth://totp/${encodeURIComponent('Credit360 by AltBank')}:${encodeURIComponent(account)}?secret=${secret}&issuer=${encodeURIComponent('Credit360 by AltBank')}&algorithm=SHA1&digits=6&period=30`;
+/** The label is stored by Google/Microsoft Authenticator when the user scans the QR.
+ * A friendly role + account name is encoded in the standard otpauth URI; no
+ * separate manual renaming is required. Never include a secret in the label.
+ */
+export const otpauthUri = (secret: string, account: string, role?: string) => {
+  const issuer = 'Credit360 by AltBank';
+  const label = role ? `${role} | ${account}` : account;
+  return `otpauth://totp/${encodeURIComponent(issuer)}:${encodeURIComponent(label)}?secret=${secret}&issuer=${encodeURIComponent(issuer)}&algorithm=SHA1&digits=6&period=30`;
+};

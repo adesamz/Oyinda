@@ -1,0 +1,235 @@
+import { z } from 'zod';
+import { IntegrationError } from './types.js';
+
+/**
+ * Server-only transports for staged SeedFi/Periculum integration.
+ * Production remains disabled until tenant-specific contracts and consent are approved.
+ * NEVER pass API keys, tokens, raw BVNs or transaction bodies to logs.
+ */
+const httpsEndpoint = (value: string): URL => {
+  const url = new URL(value);
+  if (url.protocol !== 'https:' || !url.hostname || url.username || url.password || url.hash)
+    throw new Error('Provider endpoint must be an HTTPS URL without embedded credentials');
+  return url;
+};
+type Transport = typeof fetch;
+const httpJson = async (name: string, url: URL, init: RequestInit, transport: Transport, timeoutMs = 12000): Promise<unknown> => {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await transport(url, { ...init, signal: controller.signal, redirect: 'error', cache: 'no-store' });
+    if (!response.ok) throw new IntegrationError(name, `Provider request failed (HTTP ${response.status})`, response.status === 429 || response.status >= 500);
+    const data: unknown = await response.json();
+    // Reject unexpected top-level responses rather than blindly trusting a third party.
+    if (typeof data !== 'object' || data === null || Array.isArray(data)) throw new IntegrationError(name, 'Unexpected JSON response format', false);
+    return data;
+  } catch (error) {
+    if (error instanceof IntegrationError) throw error;
+    throw new IntegrationError(name, error instanceof Error && error.name === 'AbortError' ? 'Request timed out' : 'Provider request could not be completed');
+  } finally {
+    clearTimeout(timeout);
+  }
+};
+
+const TokenResponse = z.object({ access_token: z.string().min(5), token_type: z.string().optional(), expires_in: z.coerce.number().positive().optional() }).passthrough();
+
+/**
+ * Periculum Insights uses OAuth 2 client_credentials. Caller must supply the
+ * vendor-confirmed token URL and staging base URL; no guessed route is used.
+ */
+export class PericulumInsightsClient {
+  private token: { value: string; expiresAt: number } | null = null;
+  private authUrl: URL;
+  private baseUrl: URL;
+  constructor(private options: { authUrl: string; baseUrl: string; clientId: string; clientSecret: string; transport?: Transport }) {
+    this.authUrl = httpsEndpoint(options.authUrl);
+    this.baseUrl = httpsEndpoint(options.baseUrl);
+    if (!options.clientId || !options.clientSecret) throw new Error('Periculum Insights OAuth client credentials required');
+  }
+  private async accessToken() {
+    if (this.token && Date.now() < this.token.expiresAt) return this.token.value;
+    const raw = await httpJson('Periculum', this.authUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+      body: new URLSearchParams({ grant_type: 'client_credentials', client_id: this.options.clientId, client_secret: this.options.clientSecret }).toString(),
+    }, this.options.transport ?? fetch);
+    const parsed = TokenResponse.safeParse(raw);
+    if (!parsed.success) throw new IntegrationError('Periculum', 'OAuth response did not contain a valid access token', false);
+    this.token = { value: parsed.data.access_token, expiresAt: Date.now() + Math.max(0, (parsed.data.expires_in ?? 300) - 60) * 1000 };
+    return this.token.value;
+  }
+  /** The published Insights API documents POST /statements/transaction-analytics. */
+  async businessTransactionAnalytics(payload: unknown, permission: { consentRecorded: boolean; stagingApproved: boolean }) {
+    if (!permission.consentRecorded || !permission.stagingApproved) throw new IntegrationError('Periculum', 'Explicit customer consent and staging approval required', false);
+    const bearer = await this.accessToken();
+    const url = new URL('/statements/transaction-analytics', this.baseUrl);
+    // Prevent redirects or unexpected path substitution from forwarding credentials.
+    if (url.origin !== this.baseUrl.origin) throw new Error('Invalid Periculum endpoint');
+    return httpJson('Periculum', url, {
+      method: 'POST', headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify(payload),
+    }, this.options.transport ?? fetch);
+  }
+}
+
+/** SeedFi route and auth scheme are deliberately required inputs, not assumptions. */
+export class SeedFiSeedScoreClient {
+  private url: URL;
+  constructor(private options: { endpoint: string; apiKey: string; authHeader: string; authPrefix?: string; transport?: Transport }) {
+    this.url = httpsEndpoint(options.endpoint);
+    if (!options.apiKey || !/^(authorization|x-[a-z0-9-]+|api-key)$/i.test(options.authHeader))
+      throw new Error('SeedFi credential and verified auth header are required');
+  }
+  async requestSeedScore(payload: unknown, permission: { consentRecorded: boolean; stagingApproved: boolean; syntheticApproved?: boolean }) {
+    if (!permission.stagingApproved || (!permission.consentRecorded && !permission.syntheticApproved)) throw new IntegrationError('SeedFi', 'Explicit customer consent or approved synthetic fixture, plus staging approval, required', false);
+    return httpJson('SeedFi', this.url, {
+      method: 'POST',
+      headers: { [this.options.authHeader]: `${this.options.authPrefix ?? ''}${this.options.apiKey}`, 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify(payload),
+    }, this.options.transport ?? fetch);
+  }
+}
+
+
+/** SeedFi Loan Engine Seed Score contract, adapted from AltBank's ARAF integration.
+ * Endpoint: POST /scoring/api/v1/seed-score/calculate; auth: X-API-Key.
+ * All scores remain advisory until Credit360-specific credit policy is approved.
+ */
+export type SeedFiApplicant = {
+  customerId: string;
+  firstName: string;
+  lastName: string;
+  bvn: string;
+  dateOfBirth: string;
+  phoneNumber: string;
+  gender: 'male' | 'female';
+  loanDurationMonths?: number;
+};
+export type SeedFiScore = {
+  provider: 'SeedFi';
+  reviewedScore: number;
+  overallScore: number;
+  hasCreditHistory: boolean | null;
+  validUntil: string | null;
+  isDummyData: boolean;
+  components: Record<string, unknown>;
+  decisionEligible: false;
+};
+const seedObject = (x: unknown): Record<string, unknown> => x !== null && typeof x === 'object' && !Array.isArray(x) ? x as Record<string, unknown> : {};
+const seedNumber = (x: unknown) => typeof x === 'number' ? x : typeof x === 'string' && /^\d+(?:\.\d+)?$/.test(x) ? Number(x) : NaN;
+export function parseSeedFiScore(body: unknown): SeedFiScore {
+  const outer = seedObject(body);
+  const data = seedObject(outer.data ?? outer);
+  const credit = seedObject(data.credit_score ?? data);
+  const overall = seedNumber(credit.overall_seedfi_score);
+  const reviewed = credit.reviewed_seedfi_score === undefined ? overall : seedNumber(credit.reviewed_seedfi_score);
+  if (![overall, reviewed].every((s) => Number.isFinite(s) && s >= 280 && s <= 800))
+    throw new IntegrationError('SeedFi', 'Seed Score response missing valid scores (280-800)', false);
+  const components: Record<string, unknown> = {};
+  for (const k of ['payment_history', 'depth_of_credit', 'open_credit', 'demographics']) {
+    if (credit[k] !== null && typeof credit[k] === 'object') components[k] = credit[k];
+  }
+  const validity = credit.validity_date ?? data.validity_date;
+  return {
+    provider: 'SeedFi', reviewedScore: reviewed, overallScore: overall,
+    hasCreditHistory: typeof credit.user_has_credit_history === 'boolean' ? credit.user_has_credit_history : null,
+    validUntil: typeof validity === 'string' && /^\d{4}-\d{2}-\d{2}/.test(validity) ? validity.slice(0, 10) : null,
+    isDummyData: credit.is_dummy_data === true || data.is_dummy_data === true,
+    components,
+    decisionEligible: false,
+  };
+}
+export function seedFiRequestBody(input: SeedFiApplicant) {
+  const clean = z.object({
+    customerId: z.string().trim().min(1).max(100),
+    firstName: z.string().trim().min(2).max(60),
+    lastName: z.string().trim().min(2).max(60),
+    bvn: z.string().regex(/^\d{11}$/),
+    dateOfBirth: z.iso.date(),
+    phoneNumber: z.string().regex(/^(?:0[789][01]\d{8}|\+234[789][01]\d{8})$/),
+    gender: z.enum(['male', 'female']),
+    loanDurationMonths: z.number().int().positive().max(360).optional(),
+  }).parse(input);
+  return {
+    customer_id: clean.customerId,
+    first_name: clean.firstName,
+    last_name: clean.lastName,
+    bvn: clean.bvn,
+    date_of_birth: clean.dateOfBirth,
+    phone_number: clean.phoneNumber.replace(/^\+234/, '0'),
+    gender: clean.gender,
+    ...(clean.loanDurationMonths ? { loan_duration_in_month: clean.loanDurationMonths } : {}),
+  };
+}
+export async function requestSeedFiScore(
+  client: SeedFiSeedScoreClient,
+  input: SeedFiApplicant,
+  permission: { consentRecorded: boolean; stagingApproved: boolean; syntheticApproved?: boolean },
+): Promise<SeedFiScore> {
+  const raw = await client.requestSeedScore(seedFiRequestBody(input), permission);
+  return parseSeedFiScore(raw);
+}
+/** Construct staging-only client from server settings, never the production endpoint. */
+export function stagingSeedFiClient(source: NodeJS.ProcessEnv = process.env, transport?: Transport): SeedFiSeedScoreClient | null {
+  if (source.APP_ENV !== 'staging' || source.SEEDFI_STAGING_APPROVED !== 'true' || !source.SEEDFI_API_KEY) return null;
+  const url = source.SEEDFI_BASE_URL ?? 'https://stg-loan-engine.theseedfi.com';
+  const parsed = httpsEndpoint(url);
+  if (parsed.origin !== 'https://stg-loan-engine.theseedfi.com' || parsed.pathname !== '/' || parsed.search)
+    throw new Error('SeedFi staging host must be the approved SeedFi staging host');
+  return new SeedFiSeedScoreClient({
+    endpoint: new URL('/scoring/api/v1/seed-score/calculate', parsed).toString(),
+    apiKey: source.SEEDFI_API_KEY,
+    authHeader: 'x-api-key',
+    transport,
+  });
+}
+
+/** Published Periculum business transaction analytics payload (major NGN units).
+ * The caller must use validated statements and an independent disclosure consent.
+ */
+export type PericulumTransaction = { transactionDate: string; details: string; amount: number; type: 'debit' | 'credit' };
+export function periculumBusinessPayload(customerId: string, transactions: PericulumTransaction[]) {
+  if (!customerId || !transactions.length || transactions.length > 10000) throw new IntegrationError('Periculum', 'Valid customer and 1-10,000 validated transactions required', false);
+  return { output: { customerId, customerType: 'BUSINESS', transactions: transactions.map((t) => ({
+    transactionDate: z.iso.datetime({ local: true }).parse(t.transactionDate),
+    details: z.string().min(1).max(500).parse(t.details),
+    amount: z.number().positive().finite().parse(t.amount),
+    type: z.enum(['debit', 'credit']).parse(t.type),
+  })) } };
+}
+export type PericulumAnalytics = {
+ provider: 'Periculum'; averageMonthlyCredits: number; averageMonthlyDebits: number;
+ totalCreditTurnover: number | null; totalDebitTurnover: number | null;
+ monthsAnalysed: number | null; reference: string | null; decisionEligible: false;
+};
+export function parsePericulumBusinessAnalytics(raw: unknown): PericulumAnalytics {
+  const data = seedObject(raw);
+  const valid = (n: unknown): number | null => {
+    const v = seedNumber(n);
+    return Number.isFinite(v) && v >= 0 && v <= 1e16 ? v : null;
+  };
+  const credits = valid(data.average_monthly_credits), debits = valid(data.average_monthly_debits);
+  if (credits === null || debits === null) throw new IntegrationError('Periculum', 'Provider analytics response missing expected financial metrics', false);
+  const ref = data.uuid;
+  return {
+    provider: 'Periculum', averageMonthlyCredits: credits, averageMonthlyDebits: debits,
+    totalCreditTurnover: valid(data.total_credit_turnover), totalDebitTurnover: valid(data.total_debit_turnover),
+    monthsAnalysed: Number.isInteger(data.no_transacting_months) && Number(data.no_transacting_months) >= 0 ? Number(data.no_transacting_months) : null,
+    reference: typeof ref === 'string' && /^[a-zA-Z0-9-]{6,80}$/.test(ref) ? ref : null,
+    decisionEligible: false,
+  };
+}
+/** Explicit staging opt-in; a legacy API key is NOT a substitute for OAuth credentials. */
+export function stagingPericulumClient(source: NodeJS.ProcessEnv = process.env, transport?: Transport): PericulumInsightsClient | null {
+  if (source.APP_ENV !== 'staging' || source.PERICULUM_STAGING_APPROVED !== 'true' ||
+      !source.PERICULUM_CLIENT_ID || !source.PERICULUM_CLIENT_SECRET ||
+      !source.PERICULUM_AUTH_URL || !source.PERICULUM_BASE_URL) return null;
+  const auth = httpsEndpoint(source.PERICULUM_AUTH_URL), base = httpsEndpoint(source.PERICULUM_BASE_URL);
+  if (auth.hostname === 'localhost' || base.hostname === 'localhost' ||
+      auth.hostname.endsWith('.local') || base.hostname.endsWith('.local') ||
+      auth.search || base.search || auth.hash || base.hash) throw new Error('Confirmed Periculum HTTPS tenant URLs required');
+  return new PericulumInsightsClient({
+    authUrl: auth.toString(), baseUrl: base.toString(),
+    clientId: source.PERICULUM_CLIENT_ID, clientSecret: source.PERICULUM_CLIENT_SECRET, transport,
+  });
+}
