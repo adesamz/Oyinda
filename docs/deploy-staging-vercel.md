@@ -327,3 +327,22 @@ bank's production project.
 
 **Sign-in change:** on staging, demo customers sign in with an authenticator app (QR on first sign-in) instead of an SMS
 code; real customers keep SMS.
+
+### 11.x SeedFi statement analysis and affordability (staging test)
+
+Built from the SeedFi Loan Engine API documentation v2.0 (April 2026), sections 4.1, 4.2 and 4.4.
+
+- **Flow:** `GET /analysis/api/v1/bank-statements/fetch`, then `POST /analysis/api/v1/bank-statements/analyze`
+  (query parameters), then `POST /analysis/api/v1/statement-analysis/affordability/check` (JSON, `save:false`).
+  Authenticated with `X-API-Key`. Only the staging origin `https://stg-loan-engine.theseedfi.com` is accepted.
+- **Data sent:** only SeedFi's own published test customers (A: 6 months of history; B: 4 months). No Credit360
+  applicant data is sent. Customer B stops after analysis (insufficient history), as SeedFi documents a 400 from affordability.
+- **Route:** `POST /api/facilities/:id/seedfi-affordability-synthetic-check` (staff, `financials.validate`) and
+  `GET /api/facilities/:id/seedfi-affordability-checks`. Results go to `seedfi_affordability_check`
+  (migration 0022): synthetic only, immutable, no Data API access, advisory (`decisionEligible:false`).
+- **Switches:** `APP_ENV=staging`, `SEEDFI_STAGING_APPROVED=true`, `SEEDFI_API_KEY`. The panel appears on the
+  credit tab only when all three are set.
+- **Seed Score test fix:** SeedFi's published score personas (BVNs 12345654321, 09876567890, 12345678901,
+  98765432109) return fixed responses without an `is_dummy_data` flag; they are now accepted as synthetic.
+- **Not built:** real applicant statements. SeedFi's `/fetch` needs a Mono account ID or Sterling NUBAN, and
+  Credit360 has no Mono connection. Disbursement, repayment tracking and co-lending are not in this document.

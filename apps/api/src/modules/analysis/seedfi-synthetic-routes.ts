@@ -5,7 +5,7 @@ import { actorOf, ok, parse, requireStaff } from '../../http/context.js';
 import { loadFacility } from '../facilities/access.js';
 import { audit } from '../audit/audit.js';
 import { unprocessable } from '../../lib/errors.js';
-import { requestSeedFiScore, seedFiRequestBody, stagingSeedFiClient, type SeedFiApplicant } from '../../integrations/credit-intelligence.js';
+import { SEEDFI_PUBLISHED_SCORE_PERSONA_BVNS, requestSeedFiScore, seedFiRequestBody, stagingSeedFiClient, type SeedFiApplicant } from '../../integrations/credit-intelligence.js';
 
 /**
  * Development-only SeedFi connectivity test. Only an explicitly configured
@@ -40,7 +40,8 @@ export async function seedFiSyntheticRoutes(app: FastifyInstance) {
         outcome: 'FAILURE', metadata: { source: 'SEEDFI_STAGING_SYNTHETIC' } });
       throw unprocessable('SEEDFI_UNAVAILABLE', 'The SeedFi staging test failed. No credit score was recorded.');
     }
-    if (!score.isDummyData) throw unprocessable('SEEDFI_NOT_SYNTHETIC',
+    // SeedFi's published staging personas return fixed responses without the is_dummy_data flag.
+    if (!score.isDummyData && !SEEDFI_PUBLISHED_SCORE_PERSONA_BVNS.has(applicant.bvn)) throw unprocessable('SEEDFI_NOT_SYNTHETIC',
       'The vendor response was not marked synthetic; it has not been saved or applied to the application.');
     const row = await one<any>(db, `INSERT INTO seedfi_score_check(facility_id,customer_id,synthetic,status,reviewed_score,overall_score,has_credit_history,valid_until,dummy_data,requested_by) VALUES($1,$2,true,'COMPLETED',$3,$4,$5,$6,true,$7) RETURNING id`, [facility.id,facility.customer_id,score.reviewedScore,score.overallScore,score.hasCreditHistory,score.validUntil,actor.id]);
     await audit(db, actor, { action: 'SEEDFI_SYNTHETIC_TEST_COMPLETED', entityType: 'seedfi_score_check', entityId: row.id, facilityId: facility.id, customerId: facility.customer_id, metadata: { source: 'SEEDFI_STAGING_SYNTHETIC', decisionEligible: false } });

@@ -233,3 +233,148 @@ export function stagingPericulumClient(source: NodeJS.ProcessEnv = process.env, 
     clientId: source.PERICULUM_CLIENT_ID, clientSecret: source.PERICULUM_CLIENT_SECRET, transport,
   });
 }
+
+/**
+ * SeedFi-published staging personas (SeedFi Loan Engine API documentation v2.0, April 2026, §3.2).
+ * The staging scoring service returns fixed responses for these BVNs without calling a live bureau,
+ * so they count as synthetic even though the response carries no is_dummy_data flag.
+ */
+export const SEEDFI_PUBLISHED_SCORE_PERSONA_BVNS: ReadonlySet<string> = new Set([
+  '12345654321', // Theodore Stone: clean, no history
+  '09876567890', // Nathan Smith: clean, has history
+  '12345678901', // John Doe: bad credit
+  '98765432109', // Jane Doe: clean, no history
+]);
+
+/**
+ * SeedFi-published staging bank-statement personas (same document, §4.5). The /fetch call for these
+ * accounts populates SeedFi's database without contacting Mono or a bank. No Credit360 customer data is used.
+ */
+export const SEEDFI_STATEMENT_PERSONAS = {
+  FULL_HISTORY: {
+    label: 'SeedFi test customer A: 6 months of history',
+    customerId: 'user-seed-full-history-000000000001',
+    accountIdentifier: 'seed000000000000000000001',
+    start: '2025-06-01', end: '2025-11-30',
+    fullName: 'SEED USER FULL HISTORY',
+  },
+  SHORT_HISTORY: {
+    label: 'SeedFi test customer B: only 4 months of history',
+    customerId: 'user-seed-short-history-000000000002',
+    accountIdentifier: 'seed000000000000000000002',
+    start: '2025-06-01', end: '2025-09-30',
+    fullName: 'SEED USER SHORT HISTORY',
+  },
+} as const;
+export type SeedFiStatementPersona = keyof typeof SEEDFI_STATEMENT_PERSONAS;
+
+const SEEDFI_STAGING_ORIGIN = 'https://stg-loan-engine.theseedfi.com';
+
+/**
+ * SeedFi statement analysis and affordability (documentation §4). Paths are fixed; only the
+ * staging origin is accepted. Authenticated with X-API-Key (documented for service-to-service use).
+ */
+export class SeedFiAnalysisClient {
+  private base: URL;
+  constructor(private options: { baseUrl: string; apiKey: string; transport?: Transport }) {
+    this.base = httpsEndpoint(options.baseUrl);
+    if (!options.apiKey) throw new Error('SeedFi credential required');
+  }
+  private url(path: string, query?: Record<string, string>) {
+    const url = new URL(path, this.base);
+    if (url.origin !== this.base.origin) throw new Error('Invalid SeedFi endpoint');
+    for (const [k, v] of Object.entries(query ?? {})) url.searchParams.set(k, v);
+    return url;
+  }
+  private headers(json = false) {
+    return { 'x-api-key': this.options.apiKey, accept: 'application/json', ...(json ? { 'content-type': 'application/json' } : {}) };
+  }
+  private guard(permission: { syntheticApproved: boolean; stagingApproved: boolean }) {
+    if (!permission.stagingApproved || !permission.syntheticApproved)
+      throw new IntegrationError('SeedFi', 'Only SeedFi-published synthetic personas may be analysed in staging', false);
+  }
+  /** §4.1: GET /analysis/api/v1/bank-statements/fetch (query parameters). */
+  async fetchStatement(p: { provider: 'mono'; accountIdentifier: string; start: string; end: string; customerId: string; loanAppId: string; organization: string },
+    permission: { syntheticApproved: boolean; stagingApproved: boolean }) {
+    this.guard(permission);
+    return httpJson('SeedFi', this.url('/analysis/api/v1/bank-statements/fetch', {
+      provider: p.provider, account_identifier: p.accountIdentifier, start: p.start, end: p.end,
+      customer_id: p.customerId, loan_app_id: p.loanAppId, organization: p.organization,
+    }), { method: 'GET', headers: this.headers() }, this.options.transport ?? fetch, 60000);
+  }
+  /** §4.2: POST /analysis/api/v1/bank-statements/analyze; all parameters in the query string. */
+  async analyzeStatement(p: { provider: 'mono'; accountIdentifier: string; start: string; end: string; customerId: string; fullName?: string; windowMonths?: number },
+    permission: { syntheticApproved: boolean; stagingApproved: boolean }) {
+    this.guard(permission);
+    return httpJson('SeedFi', this.url('/analysis/api/v1/bank-statements/analyze', {
+      customer_id: p.customerId, provider: p.provider, account_identifier: p.accountIdentifier, start: p.start, end: p.end,
+      ...(p.fullName ? { user_full_name: p.fullName } : {}), analysis_window_months: String(p.windowMonths ?? 6),
+    }), { method: 'POST', headers: this.headers() }, this.options.transport ?? fetch, 60000);
+  }
+  /** §4.4: POST /analysis/api/v1/statement-analysis/affordability/check (JSON body). */
+  async checkAffordability(p: { loanAppId: string; customerId: string; analysisId: string; loanAmount: number; loanTermMonths: number; interestRate: number },
+    permission: { syntheticApproved: boolean; stagingApproved: boolean }) {
+    this.guard(permission);
+    return httpJson('SeedFi', this.url('/analysis/api/v1/statement-analysis/affordability/check'), {
+      method: 'POST', headers: this.headers(true),
+      body: JSON.stringify({ loan_app_id: p.loanAppId, customer_id: p.customerId, analysis_id: p.analysisId,
+        loan_amount: p.loanAmount, loan_term_months: p.loanTermMonths, interest_rate: p.interestRate, save: false, compat_mode: false }),
+    }, this.options.transport ?? fetch, 60000);
+  }
+}
+export function stagingSeedFiAnalysisClient(source: NodeJS.ProcessEnv = process.env, transport?: Transport): SeedFiAnalysisClient | null {
+  if (source.APP_ENV !== 'staging' || source.SEEDFI_STAGING_APPROVED !== 'true' || !source.SEEDFI_API_KEY) return null;
+  const parsed = httpsEndpoint(source.SEEDFI_BASE_URL ?? SEEDFI_STAGING_ORIGIN);
+  if (parsed.origin !== SEEDFI_STAGING_ORIGIN || parsed.pathname !== '/' || parsed.search)
+    throw new Error('SeedFi staging host must be the approved SeedFi staging host');
+  return new SeedFiAnalysisClient({ baseUrl: parsed.toString(), apiKey: source.SEEDFI_API_KEY, transport });
+}
+
+export type SeedFiStatementAnalysis = {
+  analysisId: string; averageMonthlyIncome: number; totalIncome: number; monthsFound: number | null;
+  insufficientHistory: boolean; hasGamblingActivity: boolean; gamblingTransactionCount: number;
+  message: string | null; decisionEligible: false;
+};
+const finiteMoney = (x: unknown) => { const n = seedNumber(x); return Number.isFinite(n) && n >= 0 && n <= 1e13 ? n : NaN; };
+const UUIDISH = /^[0-9a-fA-F-]{8,64}$/;
+export function parseSeedFiStatementAnalysis(body: unknown): SeedFiStatementAnalysis {
+  const outer = seedObject(body);
+  const d = seedObject(outer.data ?? outer);
+  const id = d.analysis_id;
+  const avg = finiteMoney(d.avg_total), total = finiteMoney(d.total_income);
+  if (typeof id !== 'string' || !UUIDISH.test(id) || !Number.isFinite(avg) || !Number.isFinite(total))
+    throw new IntegrationError('SeedFi', 'Statement analysis response missing analysis ID or income figures', false);
+  const risk = seedObject(d.risk), period = seedObject(d.period);
+  const months = Number(period.months);
+  const gambling = Number(risk.gambling_transaction_count);
+  return {
+    analysisId: id, averageMonthlyIncome: avg, totalIncome: total,
+    monthsFound: Number.isInteger(months) && months >= 0 && months <= 120 ? months : null,
+    insufficientHistory: d.insufficient_history === true,
+    hasGamblingActivity: risk.has_gambling_activity === true,
+    gamblingTransactionCount: Number.isInteger(gambling) && gambling >= 0 ? gambling : 0,
+    message: typeof d.message === 'string' ? d.message.slice(0, 500) : null,
+    decisionEligible: false,
+  };
+}
+export type SeedFiAffordability = {
+  assessmentId: string | null; score: number; decision: 'approve' | 'review' | 'decline';
+  dti: number | null; repaymentCapacity: number | null; suggestedLoanAmount: number | null; decisionEligible: false;
+};
+export function parseSeedFiAffordability(body: unknown): SeedFiAffordability {
+  const outer = seedObject(body);
+  const d = seedObject(outer.data ?? outer);
+  const score = seedNumber(d.score);
+  const decision = typeof d.decision === 'string' ? d.decision.toLowerCase() : '';
+  if (!Number.isFinite(score) || score < 0 || score > 100 || !['approve', 'review', 'decline'].includes(decision))
+    throw new IntegrationError('SeedFi', 'Affordability response missing a valid score (0-100) or decision', false);
+  const opt = (x: unknown) => { const n = finiteMoney(x); return Number.isFinite(n) ? n : null; };
+  const dti = seedNumber(d.dti);
+  return {
+    assessmentId: typeof d.assessment_id === 'string' && UUIDISH.test(d.assessment_id) ? d.assessment_id : null,
+    score, decision: decision as SeedFiAffordability['decision'],
+    dti: Number.isFinite(dti) && dti >= 0 && dti <= 100 ? dti : null,
+    repaymentCapacity: opt(d.repayment_capacity), suggestedLoanAmount: opt(d.suggested_loan_amount),
+    decisionEligible: false,
+  };
+}
