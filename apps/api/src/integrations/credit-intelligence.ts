@@ -81,6 +81,40 @@ export class PericulumInsightsClient {
       throw new IntegrationError('Periculum', error instanceof Error && error.name === 'AbortError' ? 'Request timed out' : 'Provider request could not be completed');
     } finally { clearTimeout(timer); }
   }
+  /** POST JSON to a fixed path; keeps Periculum's short (digit-masked) error message for diagnosis. Arrays are allowed. */
+  private async postJson(path: string, body: unknown, query?: Record<string, string>, timeoutMs = 60000): Promise<unknown> {
+    const bearer = await this.accessToken();
+    const url = new URL(path, this.baseUrl);
+    if (url.origin !== this.baseUrl.origin) throw new Error('Invalid Periculum endpoint');
+    for (const [k, v] of Object.entries(query ?? {})) url.searchParams.set(k, v);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await (this.options.transport ?? fetch)(url, { method: 'POST', redirect: 'error', cache: 'no-store', signal: controller.signal,
+        headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json', accept: 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body) });
+      const text = await res.text();
+      if (!res.ok) throw new IntegrationError('Periculum', `Provider request failed (HTTP ${res.status})${providerMessage(text)}`, res.status === 429 || res.status >= 500);
+      try { return JSON.parse(text); } catch { throw new IntegrationError('Periculum', 'Unexpected JSON response format', false); }
+    } catch (error) {
+      if (error instanceof IntegrationError) throw error;
+      throw new IntegrationError('Periculum', error instanceof Error && error.name === 'AbortError' ? 'Request timed out' : 'Provider request could not be completed');
+    } finally { clearTimeout(timer); }
+  }
+  /** JSON Statement Analysis: POST /statements/analytics?format=periculum&statementType=business|consumer. */
+  async statementAnalytics(statement: PericulumJsonStatement, statementType: 'business' | 'consumer',
+    permission: { consentRecorded: boolean; stagingApproved: boolean; syntheticApproved?: boolean }) {
+    if (!permission.stagingApproved || (!permission.consentRecorded && !permission.syntheticApproved))
+      throw new IntegrationError('Periculum', 'Explicit customer consent (or a synthetic test) and staging approval required', false);
+    return this.postJson('/statements/analytics', statement, { format: 'periculum', statementType }, 120000);
+  }
+  /** Generate Credit Score: POST /creditscore/{statementKey}. */
+  async creditScore(statementKey: number, permission: { consentRecorded: boolean; stagingApproved: boolean; syntheticApproved?: boolean }) {
+    if (!permission.stagingApproved || (!permission.consentRecorded && !permission.syntheticApproved))
+      throw new IntegrationError('Periculum', 'Explicit customer consent (or a synthetic test) and staging approval required', false);
+    if (!Number.isInteger(statementKey) || statementKey <= 0) throw new IntegrationError('Periculum', 'A valid statement key is required', false);
+    return this.postJson(`/creditscore/${statementKey}`, undefined, undefined, 60000);
+  }
   /** The published Insights API documents POST /statements/transaction-analytics. */
   async businessTransactionAnalytics(payload: unknown, permission: { consentRecorded: boolean; stagingApproved: boolean }) {
     if (!permission.consentRecorded || !permission.stagingApproved) throw new IntegrationError('Periculum', 'Explicit customer consent and staging approval required', false);
@@ -444,4 +478,75 @@ export function providerMessage(body: string): string {
   } catch { msg = body; }
   msg = msg.replace(/\d{6,}/g, '#').replace(/[^\w .,:;()'#/-]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
   return msg ? `: ${msg}` : '';
+}
+
+/** Periculum JSON statement format (format=periculum). Amounts in major NGN units; type "Credit" or "Debit". */
+export type PericulumJsonTransaction = { date: string; description: string; balance: number; amount: number; type: 'Credit' | 'Debit' };
+export type PericulumJsonStatement = { statementName: string; transactions: PericulumJsonTransaction[] };
+
+/** Periculum's documented date style in JSON statements: M/D/YYYY. */
+export const periculumDate = (iso: string) => {
+  const [y, m, d] = iso.slice(0, 10).split('-').map(Number);
+  return `${m}/${d}/${y}`;
+};
+
+/**
+ * A synthetic business statement for connection tests: six months of made-up sales receipts and expenses.
+ * Contains no customer data. Deterministic for a given end month.
+ */
+export function syntheticPericulumStatement(endMonthIso: string): PericulumJsonStatement {
+  const end = new Date(`${endMonthIso.slice(0, 7)}-01T00:00:00Z`);
+  const tx: PericulumJsonTransaction[] = [];
+  let balance = 2_500_000;
+  const push = (iso: string, description: string, amount: number, type: 'Credit' | 'Debit') => {
+    balance = Math.round((balance + (type === 'Credit' ? amount : -amount)) * 100) / 100;
+    tx.push({ date: periculumDate(iso), description, balance, amount, type });
+  };
+  for (let i = 5; i >= 0; i--) {
+    const m = new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth() - i, 1));
+    const ym = m.toISOString().slice(0, 7);
+    const day = (d: number) => `${ym}-${String(d).padStart(2, '0')}`;
+    push(day(2), 'TRF FROM SYNTHETIC CUSTOMER A SALES INVOICE', 3_200_000 + i * 50_000, 'Credit');
+    push(day(5), 'POS SETTLEMENT SYNTHETIC STORE', 850_000 + i * 10_000, 'Credit');
+    push(day(8), 'SUPPLIER PAYMENT SYNTHETIC RAW MATERIALS', 1_400_000, 'Debit');
+    push(day(12), 'TRF FROM SYNTHETIC CUSTOMER B SALES INVOICE', 1_900_000, 'Credit');
+    push(day(15), 'STAFF SALARIES SYNTHETIC PAYROLL', 1_100_000, 'Debit');
+    push(day(20), 'DIESEL AND UTILITIES SYNTHETIC', 380_000, 'Debit');
+    push(day(25), 'RENT SYNTHETIC WAREHOUSE', 450_000, 'Debit');
+    push(day(27), 'BANK CHARGES', 2_500, 'Debit');
+  }
+  return { statementName: `Credit360 synthetic connection test ${endMonthIso.slice(0, 7)}`, transactions: tx };
+}
+
+/** Find the statement key in an analytics reply (object, nested data, or first array element). */
+export function periculumStatementKey(raw: unknown): number | null {
+  const first = Array.isArray(raw) ? raw[0] : raw;
+  const o = seedObject(first);
+  const d = seedObject(o.data);
+  for (const v of [o.key, o.Key, o.statementKey, o.StatementKey, d.key, d.Key, d.statementKey]) {
+    const n = typeof v === 'string' && /^\d+$/.test(v) ? Number(v) : v;
+    if (typeof n === 'number' && Number.isInteger(n) && n > 0) return n;
+  }
+  return null;
+}
+export type PericulumCreditScore = {
+  baseScore: number | null; rulesScore: number | null; calculatedScore: number; didPass: boolean | null;
+  passCount: number; failCount: number; scorecardType: string | null; decisionEligible: false;
+};
+/** Generate Credit Score reply: {rulesScore, baseScore, calculatedScore, didPass, passReasons[], failReasons[], type}. */
+export function parsePericulumCreditScore(raw: unknown): PericulumCreditScore {
+  const first = Array.isArray(raw) ? raw[0] : raw;
+  const outer = seedObject(first);
+  const o = seedObject(outer.data && !Array.isArray(outer.data) ? outer.data : outer);
+  const pick = (...k: string[]) => { for (const x of k) if (o[x] !== undefined && o[x] !== null) return o[x]; return undefined; };
+  const num = (v: unknown) => { const n = typeof v === 'number' ? v : typeof v === 'string' && /^-?\d+(\.\d+)?$/.test(v) ? Number(v) : NaN; return Number.isFinite(n) ? n : null; };
+  const calc = num(pick('calculatedScore', 'CalculatedScore'));
+  if (calc === null || calc < 0 || calc > 100000) throw new IntegrationError('Periculum', 'Credit score response missing a valid calculated score', false);
+  const pass = pick('passReasons', 'PassReasons'), fail = pick('failReasons', 'FailReasons'), didPass = pick('didPass', 'DidPass'), type = pick('type', 'Type');
+  return {
+    baseScore: num(pick('baseScore', 'BaseScore')), rulesScore: num(pick('rulesScore', 'RulesScore')), calculatedScore: calc,
+    didPass: typeof didPass === 'boolean' ? didPass : null,
+    passCount: Array.isArray(pass) ? pass.length : 0, failCount: Array.isArray(fail) ? fail.length : 0,
+    scorecardType: typeof type === 'string' ? type.slice(0, 40) : null, decisionEligible: false,
+  };
 }

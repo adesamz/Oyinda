@@ -363,3 +363,15 @@ Built from the SeedFi Loan Engine API documentation v2.0 (April 2026), sections 
   "Periculum BVN validation (staging)". NIN checks still use the sandbox.
 - A VERIFIED BVN is what the real-applicant SeedFi Seed Score route requires (with `SEEDFI_REAL_STAGING_APPROVED=true`
   and the customer's SeedFi consent).
+
+### 11.z Periculum credit score
+
+- Two steps: `POST /statements/analytics?format=periculum&statementType=business` (JSON statement) returns a statement
+  key; `POST /creditscore/{key}` returns `{baseScore, rulesScore, calculatedScore, didPass, passReasons, failReasons, type}`.
+  Scoring is retried 3 times, 5 s apart; if still not ready, the row is `STATEMENT_ONLY` and staff can **Retry score**.
+- **Test** (`POST /api/facilities/:id/periculum-credit-score/synthetic`): six months of made-up business transactions,
+  no customer data, needs only `PERICULUM_STAGING_APPROVED` and credentials.
+- **Real** (`POST /api/facilities/:id/periculum-credit-score`): validated NGN statements of the application, business
+  Periculum consent, `PERICULUM_REAL_STAGING_APPROVED=true`; once per 24 hours.
+- Results in `periculum_credit_score_check` (migration 0024): immutable, advisory, no Data API access. Periculum's
+  refusal messages are kept in short form with digits masked.

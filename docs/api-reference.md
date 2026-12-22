@@ -11,7 +11,7 @@ _Generated from the route source by `pnpm --filter @gazelle/api docs:api`; a tes
 * **Access** below is the check made by the handler. "Staff + MFA" means a staff session that completed the second factor; permissions are listed in `docs/security-model.md`. Facility-scoped routes additionally enforce row-level visibility (own customer, assigned relationship manager, or a role that sees all).
 * **Idempotency:** facility creation, workflow actions and disbursements take an `idempotencyKey`; optimistic concurrency uses `rowVersion`.
 
-**214 endpoints** in 15 modules.
+**218 endpoints** in 15 modules.
 
 ## admin
 
@@ -108,6 +108,10 @@ _Generated from the route source by `pnpm --filter @gazelle/api docs:api`; a tes
 | POST | `/api/facilities/:id/periculum-checks` | Staff + MFA · `financials.validate` | — | `modules/analysis/periculum-routes.ts:82` |
 | POST | `/api/facilities/:id/periculum-consent` | Customer user with portal right `SUBMIT_REQUESTS` | The business authorises disclosure of its validated bank transactions to Periculum. | `modules/analysis/periculum-routes.ts:31` |
 | POST | `/api/facilities/:id/periculum-consent/revoke` | Customer user with portal right `SUBMIT_REQUESTS` | — | `modules/analysis/periculum-routes.ts:45` |
+| POST | `/api/facilities/:id/periculum-credit-score` | Staff + MFA · `financials.validate` | Real application: the facility's validated NGN statements, with the business's Periculum consent. | `modules/analysis/periculum-score-routes.ts:100` |
+| POST | `/api/facilities/:id/periculum-credit-score/:checkId/retry` | Staff + MFA · `financials.validate` | Retry only the credit-score step for a statement Periculum already analysed. | `modules/analysis/periculum-score-routes.ts:135` |
+| POST | `/api/facilities/:id/periculum-credit-score/synthetic` | Staff + MFA · `financials.validate` | Connection test with made-up transactions: no customer data, no consent required. | `modules/analysis/periculum-score-routes.ts:88` |
+| GET | `/api/facilities/:id/periculum-credit-scores` | Staff + MFA · any of `bureau.request`, `financials.validate`, `risk.assess` | — | `modules/analysis/periculum-score-routes.ts:77` |
 | GET | `/api/facilities/:id/periculum-status` | Staff + MFA · `financials.validate` | — | `modules/analysis/periculum-routes.ts:56` |
 | GET | `/api/facilities/:id/rarorac` | Staff + MFA | — | `modules/analysis/credit-routes.ts:282` |
 | POST | `/api/facilities/:id/rarorac` | Staff + MFA · `rarorac.compute` | — | `modules/analysis/credit-routes.ts:240` |

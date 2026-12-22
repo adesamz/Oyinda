@@ -296,6 +296,10 @@ function ProviderIntelligencePanel({ id }: { id: string }) {
   const stmtStatus = useFac<any>(id, 'seedfi-statement-status', `/api/facilities/${id}/seedfi-statement-status`, can('financials.validate'));
   const [realRate, setRealRate] = useState('15.5');
   const runReal = useAction(async () => { await api.post(`/api/facilities/${id}/seedfi-affordability-checks`, { interestRate: Number(realRate) }); await refresh(); });
+  const perScores = useFac<any>(id, 'periculum-credit-scores', `/api/facilities/${id}/periculum-credit-scores`, allowed);
+  const runPerSynthetic = useAction(async () => { await api.post(`/api/facilities/${id}/periculum-credit-score/synthetic`, {}); await refresh(); });
+  const runPerReal = useAction(async () => { await api.post(`/api/facilities/${id}/periculum-credit-score`, {}); await refresh(); });
+  const retryPer = useAction(async (checkId: string) => { await api.post(`/api/facilities/${id}/periculum-credit-score/${checkId}/retry`, {}); await refresh(); });
   const affordabilityEnabled = can('financials.validate') && providerStatus.data?.some((s: any) => s.provider === 'SeedFi' && s.syntheticAffordabilityEnabled === true);
 
   const periculumStatus = useFac<any>(id, 'periculum-status', `/api/facilities/${id}/periculum-status`, can('financials.validate'));
@@ -373,6 +377,26 @@ function ProviderIntelligencePanel({ id }: { id: string }) {
                 <td>{a.suggestedLoanAmount === null ? '—' : money(Math.round(a.suggestedLoanAmount * 100))}</td><td>{dateTime(a.createdAt)}</td></tr>)}</tbody>
             </table></div>
             <p className="xs muted">SeedFi results are advisory only and are never used in a credit decision. Test-customer rows come from SeedFi's synthetic data.</p>
+          </Panel>}
+          {(can('financials.validate') || perScores.data?.checks?.length) && (perScores.data?.syntheticEnabled || perScores.data?.checks?.length) && <Panel title="Periculum credit score">
+            <p className="small muted">Periculum analyses a statement, then scores it (base score plus points for each rule met). Advisory only; never a credit decision.</p>
+            {can('financials.validate') && <div className="row">
+              {perScores.data?.syntheticEnabled && <Button size="sm" loading={runPerSynthetic.loading} onClick={() => runPerSynthetic.run()}>Run Periculum test (made-up transactions)</Button>}
+              {perScores.data?.realEnabled && <Button size="sm" variant="primary" loading={runPerReal.loading} onClick={() => runPerReal.run()}>Request Periculum credit score (this application)</Button>}
+            </div>}
+            <ErrorAlert error={runPerSynthetic.error ?? runPerReal.error ?? retryPer.error} />
+            {!!perScores.data?.checks?.length && <div className="table-wrap"><table className="data"><thead><tr><th>Source</th><th>Status</th><th>Score</th><th>Base + rules</th><th>Rules met / not met</th><th>Pass</th><th>Recorded</th><th></th></tr></thead>
+              <tbody>{perScores.data.checks.map((c: any) => <tr key={c.id}>
+                <td>{c.synthetic ? 'Test (made-up data)' : 'This application'}</td>
+                <td><Status value={c.status === 'COMPLETED' ? 'COMPLETED' : c.status === 'STATEMENT_ONLY' ? 'PENDING' : 'FAILED'} label={c.status === 'COMPLETED' ? 'Scored' : c.status === 'STATEMENT_ONLY' ? 'Statement analysed, score pending' : `Failed at ${c.failedStep === 'CREDIT_SCORE' ? 'scoring' : 'analysis'}`} /></td>
+                <td><strong>{c.calculatedScore ?? '—'}</strong></td>
+                <td>{c.baseScore !== null && c.rulesScore !== null ? `${c.baseScore} + ${c.rulesScore}` : '—'}</td>
+                <td>{c.passCount !== null ? `${c.passCount} / ${c.failCount}` : '—'}</td>
+                <td>{c.didPass === null ? '—' : c.didPass ? 'Yes' : 'No'}</td>
+                <td>{dateTime(c.createdAt)}</td>
+                <td>{c.status === 'STATEMENT_ONLY' && can('financials.validate') && <Button size="sm" loading={retryPer.loading} onClick={() => retryPer.run(c.id)}>Retry score</Button>}</td>
+              </tr>)}</tbody></table></div>}
+            {perScores.data?.checks?.some((c: any) => c.errorCode) && <p className="xs muted">Latest provider message: {perScores.data.checks.find((c: any) => c.errorCode)?.errorCode}</p>}
           </Panel>}
           {can('financials.validate') && <Panel title="Periculum Insights — validated transaction analytics">
             <p className="small muted">A separate business disclosure permission is required. The request uses only the facility's validated NGN statements and remains disabled until OAuth staging access and bank approval are configured.</p>
