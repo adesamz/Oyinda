@@ -289,13 +289,13 @@ export class SeedFiAnalysisClient {
   private headers(json = false) {
     return { 'x-api-key': this.options.apiKey, accept: 'application/json', ...(json ? { 'content-type': 'application/json' } : {}) };
   }
-  private guard(permission: { syntheticApproved: boolean; stagingApproved: boolean }) {
-    if (!permission.stagingApproved || !permission.syntheticApproved)
-      throw new IntegrationError('SeedFi', 'Only SeedFi-published synthetic personas may be analysed in staging', false);
+  private guard(permission: { syntheticApproved: boolean; stagingApproved: boolean; consentRecorded?: boolean }) {
+    if (!permission.stagingApproved || (!permission.syntheticApproved && !permission.consentRecorded))
+      throw new IntegrationError('SeedFi', 'Staging approval plus customer consent or a SeedFi synthetic persona is required', false);
   }
   /** §4.1: GET /analysis/api/v1/bank-statements/fetch (query parameters). */
-  async fetchStatement(p: { provider: 'mono'; accountIdentifier: string; start: string; end: string; customerId: string; loanAppId: string; organization: string },
-    permission: { syntheticApproved: boolean; stagingApproved: boolean }) {
+  async fetchStatement(p: { provider: 'mono' | 'sterling'; accountIdentifier: string; start: string; end: string; customerId: string; loanAppId: string; organization: string },
+    permission: { syntheticApproved: boolean; stagingApproved: boolean; consentRecorded?: boolean }) {
     this.guard(permission);
     return httpJson('SeedFi', this.url('/analysis/api/v1/bank-statements/fetch', {
       provider: p.provider, account_identifier: p.accountIdentifier, start: p.start, end: p.end,
@@ -303,8 +303,8 @@ export class SeedFiAnalysisClient {
     }), { method: 'GET', headers: this.headers() }, this.options.transport ?? fetch, 60000);
   }
   /** §4.2: POST /analysis/api/v1/bank-statements/analyze; all parameters in the query string. */
-  async analyzeStatement(p: { provider: 'mono'; accountIdentifier: string; start: string; end: string; customerId: string; fullName?: string; windowMonths?: number },
-    permission: { syntheticApproved: boolean; stagingApproved: boolean }) {
+  async analyzeStatement(p: { provider: 'mono' | 'sterling'; accountIdentifier: string; start: string; end: string; customerId: string; fullName?: string; windowMonths?: number },
+    permission: { syntheticApproved: boolean; stagingApproved: boolean; consentRecorded?: boolean }) {
     this.guard(permission);
     return httpJson('SeedFi', this.url('/analysis/api/v1/bank-statements/analyze', {
       customer_id: p.customerId, provider: p.provider, account_identifier: p.accountIdentifier, start: p.start, end: p.end,
@@ -313,7 +313,7 @@ export class SeedFiAnalysisClient {
   }
   /** §4.4: POST /analysis/api/v1/statement-analysis/affordability/check (JSON body). */
   async checkAffordability(p: { loanAppId: string; customerId: string; analysisId: string; loanAmount: number; loanTermMonths: number; interestRate: number },
-    permission: { syntheticApproved: boolean; stagingApproved: boolean }) {
+    permission: { syntheticApproved: boolean; stagingApproved: boolean; consentRecorded?: boolean }) {
     this.guard(permission);
     return httpJson('SeedFi', this.url('/analysis/api/v1/statement-analysis/affordability/check'), {
       method: 'POST', headers: this.headers(true),

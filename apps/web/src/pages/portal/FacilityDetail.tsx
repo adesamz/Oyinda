@@ -6,6 +6,7 @@ import { dateTime, humanize } from '../../lib/format';
 import { DocumentList } from './parts/Documents';
 import { SeedFiConsentPanel } from './parts/SeedFiConsent';
 import { PericulumConsentPanel } from './parts/PericulumConsent';
+import { SeedFiStatementConsentPanel } from './parts/SeedFiStatementConsent';
 import { Threads } from './parts/Threads';
 import { AccountTab, ConditionsTab, OfferTab } from './parts/Offer';
 
@@ -72,6 +73,7 @@ export default function FacilityDetail() {
             {f.status === 'DECLINED' && <Alert tone="danger" title="Your request was not approved">Your relationship manager will contact you to discuss the outcome and possible alternatives.</Alert>}
             {f.customerId && <SeedFiConsentPanel facilityId={id} customerId={f.customerId} />}
             {f.customerId && <PericulumConsentPanel facilityId={id} />}
+            {f.customerId && <SeedFiStatementConsentPanel facilityId={id} />}
             <Panel title="Request details">
               <KV items={[['Facility', d.product.name], ['Amount', f.amountText], ['Tenor', f.tenorMonths ? `${f.tenorMonths} months` : '—'], ['Payment', humanize(f.paymentFrequency)], ['Purpose', f.purpose], ['Source of payment', f.sourceOfPayment], ['Proposed security', f.proposedSecurity]]} />
             </Panel>

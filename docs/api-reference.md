@@ -11,7 +11,7 @@ _Generated from the route source by `pnpm --filter @gazelle/api docs:api`; a tes
 * **Access** below is the check made by the handler. "Staff + MFA" means a staff session that completed the second factor; permissions are listed in `docs/security-model.md`. Facility-scoped routes additionally enforce row-level visibility (own customer, assigned relationship manager, or a role that sees all).
 * **Idempotency:** facility creation, workflow actions and disbursements take an `idempotencyKey`; optimistic concurrency uses `rowVersion`.
 
-**210 endpoints** in 15 modules.
+**214 endpoints** in 15 modules.
 
 ## admin
 
@@ -115,13 +115,17 @@ _Generated from the route source by `pnpm --filter @gazelle/api docs:api`; a tes
 | POST | `/api/facilities/:id/risk-combined` | Staff + MFA · `risk.assess` | — | `modules/analysis/credit-routes.ts:219` |
 | POST | `/api/facilities/:id/risk-frr` | Staff + MFA · `risk.assess` | FRR from the latest frozen financial analysis. | `modules/analysis/credit-routes.ts:201` |
 | POST | `/api/facilities/:id/risk/:kind` | Staff + MFA · `risk.assess` | — | `modules/analysis/credit-routes.ts:176` |
-| GET | `/api/facilities/:id/seedfi-affordability-checks` | Staff + MFA · any of `bureau.request`, `financials.validate`, `risk.assess` | — | `modules/analysis/seedfi-affordability-routes.ts:80` |
-| POST | `/api/facilities/:id/seedfi-affordability-synthetic-check` | Staff + MFA · `financials.validate` | — | `modules/analysis/seedfi-affordability-routes.ts:27` |
+| GET | `/api/facilities/:id/seedfi-affordability-checks` | Staff + MFA · any of `bureau.request`, `financials.validate`, `risk.assess` | — | `modules/analysis/seedfi-affordability-routes.ts:96` |
+| POST | `/api/facilities/:id/seedfi-affordability-checks` | Staff + MFA · `financials.validate` | — | `modules/analysis/seedfi-affordability-routes.ts:159` |
+| POST | `/api/facilities/:id/seedfi-affordability-synthetic-check` | Staff + MFA · `financials.validate` | — | `modules/analysis/seedfi-affordability-routes.ts:43` |
 | POST | `/api/facilities/:id/seedfi-consent` | Customer user with portal right `SUBMIT_REQUESTS` | The customer's authorised portal representative records purpose-specific permission. | `modules/analysis/seedfi-score-routes.ts:33` |
 | GET | `/api/facilities/:id/seedfi-consent-status` | Staff + MFA · `bureau.request` | — | `modules/analysis/seedfi-score-routes.ts:72` |
 | POST | `/api/facilities/:id/seedfi-consent/revoke` | Customer user with portal right `SUBMIT_REQUESTS` | — | `modules/analysis/seedfi-score-routes.ts:50` |
 | GET | `/api/facilities/:id/seedfi-scores` | Staff + MFA | — | `modules/analysis/seedfi-score-routes.ts:63` |
 | POST | `/api/facilities/:id/seedfi-scores` | Staff + MFA · `bureau.request` | Intentionally gated OFF until explicitly approved in staging and a customer consent exists. | `modules/analysis/seedfi-score-routes.ts:87` |
+| POST | `/api/facilities/:id/seedfi-statement-consent` | Customer user with portal right `SUBMIT_REQUESTS` | The business authorises SeedFi to retrieve and analyse its Alternative Bank statement for this application. | `modules/analysis/seedfi-affordability-routes.ts:121` |
+| POST | `/api/facilities/:id/seedfi-statement-consent/revoke` | Customer user with portal right `SUBMIT_REQUESTS` | — | `modules/analysis/seedfi-affordability-routes.ts:133` |
+| GET | `/api/facilities/:id/seedfi-statement-status` | Staff + MFA · `financials.validate` | — | `modules/analysis/seedfi-affordability-routes.ts:143` |
 | POST | `/api/facilities/:id/seedfi-synthetic-check` | Staff + MFA · `bureau.request` | — | `modules/analysis/seedfi-synthetic-routes.ts:17` |
 | GET | `/api/facilities/:id/statement-analysis` | Staff + MFA | — | `modules/analysis/statement-routes.ts:191` |
 | POST | `/api/facilities/:id/statement-analysis` | Staff + MFA · `financials.validate` | — | `modules/analysis/statement-routes.ts:171` |

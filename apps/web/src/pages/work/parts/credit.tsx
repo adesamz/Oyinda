@@ -293,6 +293,9 @@ function ProviderIntelligencePanel({ id }: { id: string }) {
     });
     await refresh();
   });
+  const stmtStatus = useFac<any>(id, 'seedfi-statement-status', `/api/facilities/${id}/seedfi-statement-status`, can('financials.validate'));
+  const [realRate, setRealRate] = useState('15.5');
+  const runReal = useAction(async () => { await api.post(`/api/facilities/${id}/seedfi-affordability-checks`, { interestRate: Number(realRate) }); await refresh(); });
   const affordabilityEnabled = can('financials.validate') && providerStatus.data?.some((s: any) => s.provider === 'SeedFi' && s.syntheticAffordabilityEnabled === true);
 
   const periculumStatus = useFac<any>(id, 'periculum-status', `/api/facilities/${id}/periculum-status`, can('financials.validate'));
@@ -348,16 +351,28 @@ function ProviderIntelligencePanel({ id }: { id: string }) {
               onClick={() => runAffordability.run()}>Run SeedFi affordability test</Button></div>
             <ErrorAlert error={runAffordability.error} />
           </Panel>}
+          {can('financials.validate') && stmtStatus.data?.realChecksApproved && <Panel title="SeedFi statement analysis and affordability (customer's Alternative Bank account)">
+            <p className="small muted">SeedFi retrieves the last six complete months ({stmtStatus.data.period?.start} to {stmtStatus.data.period?.end}) for account ending {stmtStatus.data.accountLast4 ?? '—'} and assesses the requested amount and tenor. Requires the customer's SeedFi statement permission. Advisory only.</p>
+            <div className="row">
+              <Status value={stmtStatus.data.consentRecorded ? 'COMPLETED' : 'PENDING'} label={stmtStatus.data.consentRecorded ? 'Customer permission recorded' : 'Customer permission required'} />
+              <span className="small muted">Loan: {stmtStatus.data.defaults?.loanAmount ? money(Math.round(stmtStatus.data.defaults.loanAmount * 100)) : '—'} · {stmtStatus.data.defaults?.loanTermMonths ?? '—'} months</span>
+            </div>
+            <div style={{ width: 200 }}><TextInput label="Annual rate (%)" type="number" step="0.1" min={0} max={100} value={realRate} onChange={(e) => setRealRate(e.target.value)} /></div>
+            <div className="row"><Button size="sm" variant="primary" loading={runReal.loading}
+              disabled={!stmtStatus.data.consentRecorded || !stmtStatus.data.stagingConfigured || !(Number(realRate) >= 0)}
+              onClick={() => runReal.run()}>Request SeedFi affordability (staging)</Button></div>
+            <ErrorAlert error={runReal.error} />
+          </Panel>}
           {!!affordabilityChecks.data?.length && <Panel title="SeedFi affordability history">
-            <div className="table-wrap"><table className="data"><thead><tr><th>Test customer</th><th>Status</th><th>Avg monthly income</th><th>Months</th><th>Loan</th><th>Score</th><th>SeedFi suggestion</th><th>Suggested amount</th><th>Recorded</th></tr></thead>
+            <div className="table-wrap"><table className="data"><thead><tr><th>Source</th><th>Status</th><th>Avg monthly income</th><th>Months</th><th>Loan</th><th>Score</th><th>SeedFi suggestion</th><th>Suggested amount</th><th>Recorded</th></tr></thead>
               <tbody>{affordabilityChecks.data.map((a: any) => <tr key={a.id}>
-                <td>{a.persona === 'FULL_HISTORY' ? 'A (6 months)' : 'B (4 months)'}</td><td><Status value={a.status} /></td>
+                <td>{a.synthetic ? (a.persona === 'FULL_HISTORY' ? 'Test customer A' : 'Test customer B') : `Account ••${a.accountLast4}`}</td><td><Status value={a.status} /></td>
                 <td>{a.averageMonthlyIncome === null ? '—' : money(Math.round(a.averageMonthlyIncome * 100))}</td><td>{a.monthsFound ?? '—'}</td>
                 <td>{money(Math.round(a.loanAmount * 100))} · {a.loanTermMonths}m · {a.interestRate}%</td>
                 <td>{a.affordabilityScore ?? '—'}</td><td>{a.affordabilityDecision ? humanize(a.affordabilityDecision) : '—'}</td>
                 <td>{a.suggestedLoanAmount === null ? '—' : money(Math.round(a.suggestedLoanAmount * 100))}</td><td>{dateTime(a.createdAt)}</td></tr>)}</tbody>
             </table></div>
-            <p className="xs muted">Synthetic SeedFi results for testing the connection. They are advisory only and are never used in a credit decision.</p>
+            <p className="xs muted">SeedFi results are advisory only and are never used in a credit decision. Test-customer rows come from SeedFi's synthetic data.</p>
           </Panel>}
           {can('financials.validate') && <Panel title="Periculum Insights — validated transaction analytics">
             <p className="small muted">A separate business disclosure permission is required. The request uses only the facility's validated NGN statements and remains disabled until OAuth staging access and bank approval are configured.</p>

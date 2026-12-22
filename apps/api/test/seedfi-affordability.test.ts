@@ -58,7 +58,7 @@ describe('SeedFi statement analysis + affordability contract', () => {
     const t = vi.fn<typeof fetch>();
     const c = stagingSeedFiAnalysisClient(STAGING, t)!;
     await expect(c.analyzeStatement({ provider: 'mono', accountIdentifier: 'x', start: '2025-01-01', end: '2025-06-30', customerId: 'c' },
-      { syntheticApproved: false, stagingApproved: true })).rejects.toThrow(/synthetic/);
+      { syntheticApproved: false, stagingApproved: true })).rejects.toThrow(/consent or a SeedFi synthetic/);
     expect(t).not.toHaveBeenCalled();
   });
   it('parses documented analysis and affordability responses, rejecting malformed ones', () => {
@@ -146,5 +146,79 @@ describe('SeedFi affordability staging route', () => {
     const abc = await abcClient(a);
     enable();
     expect([401, 403]).toContain((await abc.post(url(), { persona: 'FULL_HISTORY' })).status);
+  });
+});
+
+describe('SeedFi affordability for real customers (Sterling / Alternative Bank account)', () => {
+  let a: FastifyInstance, analyst: Client, abc: Client, facilityId: string, account: string;
+  const saved = { ...process.env };
+  const REAL = { ...STAGING, SEEDFI_REAL_STAGING_APPROVED: 'true' } as NodeJS.ProcessEnv;
+  beforeAll(async () => {
+    a = await getApp();
+    abc = await abcClient(a);
+    const me = (await abc.get('/api/auth/me')).body.data.customer.id;
+    await completeAbcProfile(abc, me);
+    facilityId = (await draftMurabaha(abc)).id;
+    await uploadAllRequired(abc, facilityId);
+    const cur = (await abc.get(`/api/facilities/${facilityId}`)).body.data.facility;
+    await abc.post(`/api/facilities/${facilityId}/submit`, { rowVersion: cur.rowVersion, declaration: true });
+    analyst = await staffLogin(a, 'demo.analyst');
+    account = (await db().query(`SELECT account_number FROM customer_account WHERE customer_id=$1 AND currency='NGN' ORDER BY is_primary DESC, created_at LIMIT 1`, [me])).rows[0].account_number;
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    for (const k of ['APP_ENV', 'SEEDFI_STAGING_APPROVED', 'SEEDFI_API_KEY', 'SEEDFI_REAL_STAGING_APPROVED']) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+  });
+  const url = () => `/api/facilities/${facilityId}/seedfi-affordability-checks`;
+
+  it('is refused without the real-customer switch, even with staging approval, and sends nothing', async () => {
+    Object.assign(process.env, STAGING);
+    const spy = vi.spyOn(globalThis, 'fetch');
+    const r = await analyst.post(url(), { interestRate: 15.5 });
+    expect(r.status).toBe(403);
+    expect(spy).not.toHaveBeenCalled();
+  });
+  it('requires the customer’s SeedFi statement permission', async () => {
+    Object.assign(process.env, REAL);
+    const spy = vi.spyOn(globalThis, 'fetch');
+    const r = await analyst.post(url(), { interestRate: 15.5 });
+    expect(r.body.error.code).toBe('SEEDFI_CONSENT');
+    expect(spy).not.toHaveBeenCalled();
+  });
+  it('lets the customer record permission, which staff can see', async () => {
+    expect((await abc.post(`/api/facilities/${facilityId}/seedfi-statement-consent`, { consent: true, authorityConfirmed: false, wordingVersion: 'SEEDFI_STATEMENT_V1' })).status).toBe(400);
+    expect((await abc.post(`/api/facilities/${facilityId}/seedfi-statement-consent`, { consent: true, authorityConfirmed: true, wordingVersion: 'SEEDFI_STATEMENT_V1' })).status).toBe(201);
+    expect([401, 403]).toContain((await analyst.post(`/api/facilities/${facilityId}/seedfi-statement-consent`, { consent: true, authorityConfirmed: true, wordingVersion: 'SEEDFI_STATEMENT_V1' })).status);
+    Object.assign(process.env, REAL);
+    const s = await analyst.get(`/api/facilities/${facilityId}/seedfi-statement-status`);
+    expect(s.body.data).toMatchObject({ consentRecorded: true, accountLast4: account.slice(-4), realChecksApproved: true, stagingConfigured: true, defaults: { loanAmount: 150_000_000, loanTermMonths: 36 } });
+  });
+  it('sends the Alternative Bank account via "sterling" with pseudonymous IDs only, and records an advisory result', async () => {
+    Object.assign(process.env, REAL);
+    const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(json({ provider: 'sterling', transactions: [] }))
+      .mockResolvedValueOnce(json({ ...fullAnalysis, provider: 'sterling' })).mockResolvedValueOnce(json({ ...affordability, decision: 'review', score: 61 }));
+    const r = await analyst.post(url(), { interestRate: 18 });
+    expect(r.status).toBe(201);
+    expect(r.body.data).toMatchObject({ status: 'COMPLETED', synthetic: false, decisionEligible: false, affordability: { decision: 'review' } });
+    const fetchUrl = new URL(String(spy.mock.calls[0]![0]));
+    expect(fetchUrl.searchParams.get('provider')).toBe('sterling');
+    expect(fetchUrl.searchParams.get('account_identifier')).toBe(account);
+    expect(fetchUrl.searchParams.get('customer_id')).toMatch(/^credit360-[0-9a-f-]{36}$/);
+    const body = JSON.parse(String(spy.mock.calls[2]![1]?.body));
+    expect(body).toMatchObject({ loan_amount: 150_000_000, loan_term_months: 36, interest_rate: 18, save: false });
+    const everything = spy.mock.calls.map(([u, i]) => String(u) + String(i?.body ?? '')).join(' ');
+    expect(everything).not.toMatch(/bvn|ABC Manufacturing|treasury@/i);
+    const list = await analyst.get(`/api/facilities/${facilityId}/seedfi-affordability-checks`);
+    expect(list.body.data[0]).toMatchObject({ synthetic: false, statementProvider: 'sterling', accountLast4: account.slice(-4), affordabilityDecision: 'review' });
+    const row = await db().query('SELECT account_last4 FROM seedfi_affordability_check WHERE facility_id=$1 AND synthetic=false', [facilityId]);
+    expect(row.rows[0].account_last4).toBe(account.slice(-4));
+  });
+  it('blocks a repeat within 24 hours, and stops after the customer withdraws permission', async () => {
+    Object.assign(process.env, REAL);
+    const spy = vi.spyOn(globalThis, 'fetch');
+    expect((await analyst.post(url(), { interestRate: 18 })).body.error.code).toBe('SEEDFI_REPEAT');
+    expect((await abc.post(`/api/facilities/${facilityId}/seedfi-statement-consent/revoke`)).body.data.revoked).toBe(1);
+    expect((await analyst.post(url(), { interestRate: 18 })).body.error.code).toBe('SEEDFI_CONSENT');
+    expect(spy).not.toHaveBeenCalled();
   });
 });

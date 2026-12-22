@@ -344,5 +344,10 @@ Built from the SeedFi Loan Engine API documentation v2.0 (April 2026), sections 
   credit tab only when all three are set.
 - **Seed Score test fix:** SeedFi's published score personas (BVNs 12345654321, 09876567890, 12345678901,
   98765432109) return fixed responses without an `is_dummy_data` flag; they are now accepted as synthetic.
-- **Not built:** real applicant statements. SeedFi's `/fetch` needs a Mono account ID or Sterling NUBAN, and
-  Credit360 has no Mono connection. Disbursement, repayment tracking and co-lending are not in this document.
+- **Real customers (migration 0023):** SeedFi's `sterling` provider reads Alternative Bank account numbers (confirmed by
+  the bank). Staff route `POST /api/facilities/:id/seedfi-affordability-checks` sends the customer's primary NGN account
+  number from `customer_account`, the last six complete months, and pseudonymous IDs (`credit360-<uuid>`); no name or BVN.
+  Requires `SEEDFI_REAL_STAGING_APPROVED=true` (bank approval) and the business's `SEEDFI_STATEMENT_V1` consent
+  (portal: `POST /api/facilities/:id/seedfi-statement-consent`, revocable). One result per application per 24 hours;
+  only the account's last four digits are stored.
+- **Not in the SeedFi document:** disbursement, repayment tracking and co-lending.
