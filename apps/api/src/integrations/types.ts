@@ -85,7 +85,7 @@ export interface BureauAdapter {
 
 /** Only the attributes needed for matching are requested from identity providers (data minimisation). */
 export interface IdentityRecord { fullName: string; dateOfBirth?: string }
-export interface IdentityLookup { found: boolean; record?: IdentityRecord; providerRef: string; source?: { provider: string; mode: 'SANDBOX' | 'LIVE' } }
+export interface IdentityLookup { found: boolean; record?: IdentityRecord; providerRef: string; source?: { provider: string; mode: 'SANDBOX' | 'LIVE' }; detail?: string }
 /**
  * BVN and NIN verification providers. A lookup either finds the identifier (with its record), reports it not
  * found, or throws IntegrationError when the provider is unavailable — never a guessed result.

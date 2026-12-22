@@ -214,7 +214,7 @@ export async function verifyParty(db: Db, actor: Actor, customerId: string, part
         sourceMode = r.source.mode;
         await q(db, `UPDATE identity_verification SET provider=$2, provider_mode=$3 WHERE id=$1`, [row.id, r.source.provider, r.source.mode]);
       }
-      if (!r.found || !r.record) { status = 'UNSUCCESSFUL'; error = 'NOT_FOUND'; }
+      if (!r.found || !r.record) { status = 'UNSUCCESSFUL'; error = r.detail ? `NOT_FOUND:${r.detail}` : 'NOT_FOUND'; }
       else {
         record = r.record;
         checks.push({ attribute: 'fullName', against: 'PROVIDED', result: compareNames(record.fullName, provided.fullName) });

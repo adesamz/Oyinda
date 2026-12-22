@@ -29,12 +29,25 @@ export class SandboxFirstIdentity implements IdentityAdapter {
       // Consent: identity verification records the customer's consent before any provider call.
       raw = await client.validateBvn(bvn, { consentRecorded: true, stagingApproved: true });
     } catch (e) {
-      if (e instanceof IntegrationError && /HTTP (400|404|422)\b/.test(e.message)) return { found: false, providerRef: fallbackRef, source };
+      const status = e instanceof IntegrationError ? /HTTP (\d{3})\b/.exec(e.message)?.[1] : undefined;
+      if (status && ['400', '404', '422'].includes(status)) return { found: false, providerRef: fallbackRef, source, detail: `PERICULUM_HTTP_${status}` };
       throw e;
     }
     const rec = parsePericulumBvn(raw);
-    if (!rec) return { found: false, providerRef: fallbackRef, source };
+    // Diagnostic only: field NAMES of an unrecognised reply (never values), so the contract can be corrected.
+    if (!rec) return { found: false, providerRef: fallbackRef, source, detail: `PERICULUM_UNRECOGNISED:${replyShape(raw)}` };
     return { found: true, record: { fullName: rec.fullName, dateOfBirth: rec.dateOfBirth }, providerRef: rec.reference ?? fallbackRef, source };
   }
   async lookupNin(nin: string) { return this.sandbox.lookupNin(nin); }
+}
+
+/** Field names only (no values), e.g. "status,message,data{firstName,lastName}". */
+export function replyShape(raw: unknown): string {
+  const names = (o: unknown) => o && typeof o === 'object' && !Array.isArray(o)
+    ? Object.keys(o).slice(0, 20).map((k) => k.replace(/[^A-Za-z0-9_]/g, '').slice(0, 40)) : [];
+  const top = raw as Record<string, unknown> | null;
+  return names(top).map((k) => {
+    const v = top?.[k];
+    return v && typeof v === 'object' && !Array.isArray(v) ? `${k}{${names(v).join(',')}}` : Array.isArray(v) ? `${k}[]` : k;
+  }).join(',').slice(0, 400);
 }
