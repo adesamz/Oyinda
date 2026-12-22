@@ -351,3 +351,15 @@ Built from the SeedFi Loan Engine API documentation v2.0 (April 2026), sections 
   (portal: `POST /api/facilities/:id/seedfi-statement-consent`, revocable). One result per application per 24 hours;
   only the account's last four digits are stored.
 - **Not in the SeedFi document:** disbursement, repayment tracking and co-lending.
+
+### 11.y Real BVN checks on staging (Periculum), demo BVNs unchanged
+
+- Identity checks are **sandbox-first**: the Credit360 sandbox identities (demo BVNs such as 22287654321) always use
+  the sandbox. Any other BVN is checked with Periculum `POST /verify/bvn/prevalidate` (BVN-First Flow, step 1), only when
+  `APP_ENV=staging`, `PERICULUM_STAGING_APPROVED=true`, `PERICULUM_REAL_STAGING_APPROVED=true` and the Periculum
+  OAuth settings are present. Otherwise behaviour is unchanged (not found).
+- Only first, middle and last name and date of birth are kept from Periculum's record; photo, phone, address, NIN
+  and other attributes are discarded. The check is recorded as `provider_mode='LIVE'`, provider
+  "Periculum BVN validation (staging)". NIN checks still use the sandbox.
+- A VERIFIED BVN is what the real-applicant SeedFi Seed Score route requires (with `SEEDFI_REAL_STAGING_APPROVED=true`
+  and the customer's SeedFi consent).

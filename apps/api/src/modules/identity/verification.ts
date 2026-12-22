@@ -205,10 +205,15 @@ export async function verifyParty(db: Db, actor: Actor, customerId: string, part
     const row = await one<any>(db, `INSERT INTO identity_verification(customer_id, party_id, kind, status, provider, provider_mode, identifier_hash, identifier_last4, subject_hash, consent_id, requested_by_type, requested_by_id)
       VALUES ($1,$2,$3,'IN_PROGRESS',$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
       [customerId, partyId, kind, ad.provider, ad.mode === 'MOCK' ? 'SANDBOX' : 'LIVE', idHash, value.slice(-4), subject, consent.id, actor.type, actor.id ?? null]);
+    let sourceMode: 'SANDBOX' | 'LIVE' = ad.mode === 'MOCK' ? 'SANDBOX' : 'LIVE';
     let status: IdentityState; let checks: Check[] = []; let bank: string = 'NOT_CHECKED'; let record: IdentityRecord | undefined; let providerRef: string | null = null; let error: string | null = null;
     try {
-      const r = await withTimeout(kind === 'BVN' ? ad.lookupBvn(value) : ad.lookupNin(value), 10_000);
+      const r = await withTimeout(kind === 'BVN' ? ad.lookupBvn(value) : ad.lookupNin(value), 25_000);
       providerRef = r.providerRef;
+      if (r.source) {
+        sourceMode = r.source.mode;
+        await q(db, `UPDATE identity_verification SET provider=$2, provider_mode=$3 WHERE id=$1`, [row.id, r.source.provider, r.source.mode]);
+      }
       if (!r.found || !r.record) { status = 'UNSUCCESSFUL'; error = 'NOT_FOUND'; }
       else {
         record = r.record;
@@ -239,7 +244,7 @@ export async function verifyParty(db: Db, actor: Actor, customerId: string, part
     await q(db, `UPDATE identity_verification SET status=$2, provider_ref=$3, checks=$4, bank_record=$5, record_enc=$6, error_code=$7, completed_at=now() WHERE id=$1`,
       [row.id, status, providerRef, JSON.stringify(checks), bank, record ? encryptField(JSON.stringify(record)) : null, error]);
     await audit(db, actor, { action: 'IDENTITY_CHECK_COMPLETED', entityType: 'identity_verification', entityId: row.id, customerId, outcome: status === 'VERIFIED' ? 'SUCCESS' : 'FAILURE',
-      metadata: { partyId, kind, status, providerMode: ad.mode === 'MOCK' ? 'SANDBOX' : 'LIVE', bankRecord: bank } });
+      metadata: { partyId, kind, status, providerMode: sourceMode, bankRecord: bank } });
     if (status === 'REVIEW_REQUIRED') await openReview(db, actor, customerId, partyId, null, true);
     return status;
   };

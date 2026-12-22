@@ -58,6 +58,18 @@ export class PericulumInsightsClient {
     this.token = { value: parsed.data.access_token, expiresAt: Date.now() + Math.max(0, (parsed.data.expires_in ?? 300) - 60) * 1000 };
     return this.token.value;
   }
+  /** Identity Verification (Nigeria), BVN-First Flow step 1: POST /verify/bvn/prevalidate {"bvn"}. */
+  async validateBvn(bvn: string, permission: { consentRecorded: boolean; stagingApproved: boolean }) {
+    if (!permission.consentRecorded || !permission.stagingApproved) throw new IntegrationError('Periculum', 'Explicit customer consent and staging approval required', false);
+    if (!/^\d{11}$/.test(bvn)) throw new IntegrationError('Periculum', 'A valid 11-digit BVN is required', false);
+    const bearer = await this.accessToken();
+    const url = new URL('/verify/bvn/prevalidate', this.baseUrl);
+    if (url.origin !== this.baseUrl.origin) throw new Error('Invalid Periculum endpoint');
+    return httpJson('Periculum', url, {
+      method: 'POST', headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ bvn }),
+    }, this.options.transport ?? fetch, 20000);
+  }
   /** The published Insights API documents POST /statements/transaction-analytics. */
   async businessTransactionAnalytics(payload: unknown, permission: { consentRecorded: boolean; stagingApproved: boolean }) {
     if (!permission.consentRecorded || !permission.stagingApproved) throw new IntegrationError('Periculum', 'Explicit customer consent and staging approval required', false);
@@ -377,4 +389,32 @@ export function parseSeedFiAffordability(body: unknown): SeedFiAffordability {
     repaymentCapacity: opt(d.repayment_capacity), suggestedLoanAmount: opt(d.suggested_loan_amount),
     decisionEligible: false,
   };
+}
+
+const MONTHS: Record<string, string> = { JAN: '01', FEB: '02', MAR: '03', APR: '04', MAY: '05', JUN: '06', JUL: '07', AUG: '08', SEP: '09', OCT: '10', NOV: '11', DEC: '12' };
+/** Normalise a provider date of birth (YYYY-MM-DD, DD/MM/YYYY or DD-MMM-YYYY) to YYYY-MM-DD, or undefined. */
+export function normaliseProviderDate(x: unknown): string | undefined {
+  if (typeof x !== 'string') return undefined;
+  const v = x.trim();
+  let m = /^(\d{4})-(\d{2})-(\d{2})/.exec(v);
+  if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+  m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(v);
+  if (m) return `${m[3]}-${m[2]}-${m[1]}`;
+  m = /^(\d{2})-([A-Za-z]{3})-(\d{4})$/.exec(v);
+  if (m && MONTHS[m[2]!.toUpperCase()]) return `${m[3]}-${MONTHS[m[2]!.toUpperCase()]}-${m[1]}`;
+  return undefined;
+}
+/**
+ * Keep only what identity matching needs (name and date of birth) from Periculum's BVN record.
+ * Photo, phone numbers, addresses, NIN and other attributes are deliberately discarded.
+ */
+export function parsePericulumBvn(raw: unknown): { fullName: string; dateOfBirth?: string; reference: string | null } | null {
+  const outer = seedObject(raw);
+  const d = seedObject(outer.data ?? outer);
+  const part = (x: unknown) => typeof x === 'string' ? x.trim().slice(0, 80) : '';
+  const fullName = [part(d.firstName), part(d.middleName), part(d.lastName)].filter(Boolean).join(' ');
+  if (!part(d.firstName) || !part(d.lastName)) return null;
+  const ref = d.uuid;
+  return { fullName, dateOfBirth: normaliseProviderDate(d.dateOfBirth),
+    reference: typeof ref === 'string' && /^[a-zA-Z0-9-]{6,80}$/.test(ref) ? ref : null };
 }

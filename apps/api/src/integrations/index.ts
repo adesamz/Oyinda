@@ -3,6 +3,7 @@ import { TwilioDemoMessaging } from './twilio-demo.js';
 import { getPool, q } from '../db/pool.js';
 import { MockAntivirus, MockBureau, MockCoreBanking, MockDirectory, MockIdentity, MockMessaging, MockRarorac } from './mocks.js';
 import { ClamdAntivirus, unprovisionedBureau, unprovisionedCba, unprovisionedDirectory, unprovisionedIdentity, unprovisionedMessaging, unprovisionedRarorac } from './live.js';
+import { SandboxFirstIdentity } from './staging-identity.js';
 import type { AntivirusAdapter, BureauAdapter, CoreBankingAdapter, DirectoryAdapter, IdentityAdapter, MessagingAdapter, RaroracAdapter } from './types.js';
 
 export interface Integrations {
@@ -37,7 +38,7 @@ export function integrations(): Integrations {
       ? new MockDirectory(async () => q(getPool(), `SELECT ad_username, display_name, email FROM app_user WHERE is_demo AND status='ACTIVE'`), process.env.MOCK_AD_DEMO_PASSWORD)
       : unprovisionedDirectory,
     bureau: e.BUREAU_MODE === 'mock' ? new MockBureau() : unprovisionedBureau,
-    identity: e.IDENTITY_MODE === 'mock' ? new MockIdentity() : unprovisionedIdentity,
+    identity: e.IDENTITY_MODE === 'mock' ? new SandboxFirstIdentity(new MockIdentity()) : unprovisionedIdentity,
     rarorac: e.RARORAC_MODE === 'mock' ? new MockRarorac() : unprovisionedRarorac,
     antivirus: e.AV_MODE === 'mock' ? new MockAntivirus() : new ClamdAntivirus(e.CLAMD_HOST ?? '127.0.0.1', e.CLAMD_PORT ?? 3310),
   };
