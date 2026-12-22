@@ -29,8 +29,10 @@ export class SandboxFirstIdentity implements IdentityAdapter {
       // Consent: identity verification records the customer's consent before any provider call.
       raw = await client.validateBvn(bvn, { consentRecorded: true, stagingApproved: true });
     } catch (e) {
-      const status = e instanceof IntegrationError ? /HTTP (\d{3})\b/.exec(e.message)?.[1] : undefined;
-      if (status && ['400', '404', '422'].includes(status)) return { found: false, providerRef: fallbackRef, source, detail: `PERICULUM_HTTP_${status}` };
+      const m = e instanceof IntegrationError ? /HTTP (\d{3})\)(?:: (.*))?$/.exec(e.message) : null;
+      const status = m?.[1];
+      if (status && ['400', '404', '422'].includes(status))
+        return { found: false, providerRef: fallbackRef, source, detail: `PERICULUM_HTTP_${status}${m?.[2] ? `:${m[2]}` : ''}` };
       throw e;
     }
     const rec = parsePericulumBvn(raw);

@@ -65,10 +65,21 @@ export class PericulumInsightsClient {
     const bearer = await this.accessToken();
     const url = new URL('/verify/bvn/prevalidate', this.baseUrl);
     if (url.origin !== this.baseUrl.origin) throw new Error('Invalid Periculum endpoint');
-    return httpJson('Periculum', url, {
-      method: 'POST', headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json', accept: 'application/json' },
-      body: JSON.stringify({ bvn }),
-    }, this.options.transport ?? fetch, 20000);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20000);
+    try {
+      const res = await (this.options.transport ?? fetch)(url, { method: 'POST', redirect: 'error', cache: 'no-store', signal: controller.signal,
+        headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify({ bvn }) });
+      const text = await res.text();
+      if (!res.ok) throw new IntegrationError('Periculum', `Provider request failed (HTTP ${res.status})${providerMessage(text)}`, res.status === 429 || res.status >= 500);
+      let data: unknown;
+      try { data = JSON.parse(text); } catch { throw new IntegrationError('Periculum', 'Unexpected JSON response format', false); }
+      if (typeof data !== 'object' || data === null || Array.isArray(data)) throw new IntegrationError('Periculum', 'Unexpected JSON response format', false);
+      return data;
+    } catch (error) {
+      if (error instanceof IntegrationError) throw error;
+      throw new IntegrationError('Periculum', error instanceof Error && error.name === 'AbortError' ? 'Request timed out' : 'Provider request could not be completed');
+    } finally { clearTimeout(timer); }
   }
   /** The published Insights API documents POST /statements/transaction-analytics. */
   async businessTransactionAnalytics(payload: unknown, permission: { consentRecorded: boolean; stagingApproved: boolean }) {
@@ -417,4 +428,20 @@ export function parsePericulumBvn(raw: unknown): { fullName: string; dateOfBirth
   const ref = d.uuid;
   return { fullName, dateOfBirth: normaliseProviderDate(d.dateOfBirth),
     reference: typeof ref === 'string' && /^[a-zA-Z0-9-]{6,80}$/.test(ref) ? ref : null };
+}
+
+/**
+ * A short, safe summary of a provider error body: the message-like field only, any run of 6+ digits masked,
+ * limited to 120 characters. Used for diagnosis; never contains identifiers.
+ */
+export function providerMessage(body: string): string {
+  let msg = '';
+  try {
+    const o = JSON.parse(body) as Record<string, unknown>;
+    const pick = (x: unknown): string => typeof x === 'string' ? x : '';
+    msg = pick(o.message) || pick(o.Message) || pick(o.error) || pick(o.title) || pick(o.detail) || pick(o.responseMessage)
+      || (o.errors && typeof o.errors === 'object' ? JSON.stringify(o.errors) : '');
+  } catch { msg = body; }
+  msg = msg.replace(/\d{6,}/g, '#').replace(/[^\w .,:;()'#/-]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+  return msg ? `: ${msg}` : '';
 }

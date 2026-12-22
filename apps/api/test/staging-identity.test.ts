@@ -67,7 +67,13 @@ describe('Sandbox-first identity adapter', () => {
   });
   it('reports an unknown BVN as not found, and a Periculum outage as unavailable', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(json({ access_token: 'tok-12345' })).mockResolvedValueOnce(json({ message: 'no record' }, 404));
-    expect(await new SandboxFirstIdentity(new MockIdentity(), ENABLED).lookupBvn(REAL_LIKE_BVN)).toMatchObject({ found: false, detail: 'PERICULUM_HTTP_404' });
+    expect(await new SandboxFirstIdentity(new MockIdentity(), ENABLED).lookupBvn(REAL_LIKE_BVN)).toMatchObject({ found: false, detail: 'PERICULUM_HTTP_404:no record' });
+    vi.restoreAllMocks();
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(json({ access_token: 'tok-12345' }))
+      .mockResolvedValueOnce(json({ title: `Insufficient wallet balance for BVN ${REAL_LIKE_BVN}` }, 400));
+    const bad = await new SandboxFirstIdentity(new MockIdentity(), ENABLED).lookupBvn(REAL_LIKE_BVN);
+    expect(bad.detail).toBe('PERICULUM_HTTP_400:Insufficient wallet balance for BVN #');
+    expect(JSON.stringify(bad)).not.toContain(REAL_LIKE_BVN);
     vi.restoreAllMocks();
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(json({ access_token: 'tok-12345' }))
       .mockResolvedValueOnce(json({ status: true, message: 'ok', data: { first_name: 'Secret', surname: 'Person', dob: '1990-01-01' } }));
