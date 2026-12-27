@@ -101,6 +101,43 @@ export class PericulumInsightsClient {
       throw new IntegrationError('Periculum', error instanceof Error && error.name === 'AbortError' ? 'Request timed out' : 'Provider request could not be completed');
     } finally { clearTimeout(timer); }
   }
+  /** Authenticated request with any body; keeps Periculum's short (digit-masked) error message. */
+  private async send(method: 'GET' | 'PUT', path: string, body?: FormData, timeoutMs = 90000): Promise<unknown> {
+    const bearer = await this.accessToken();
+    const url = new URL(path, this.baseUrl);
+    if (url.origin !== this.baseUrl.origin) throw new Error('Invalid Periculum endpoint');
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await (this.options.transport ?? fetch)(url, { method, redirect: 'error', cache: 'no-store', signal: controller.signal,
+        headers: { authorization: `Bearer ${bearer}`, accept: 'application/json' }, body });
+      const text = await res.text();
+      if (!res.ok) throw new IntegrationError('Periculum', `Provider request failed (HTTP ${res.status})${providerMessage(text)}`, res.status === 429 || res.status >= 500);
+      try { return JSON.parse(text); } catch { throw new IntegrationError('Periculum', 'Unexpected JSON response format', false); }
+    } catch (error) {
+      if (error instanceof IntegrationError) throw error;
+      throw new IntegrationError('Periculum', error instanceof Error && error.name === 'AbortError' ? 'Request timed out' : 'Provider request could not be completed');
+    } finally { clearTimeout(timer); }
+  }
+  /** Submit PDF statement: PUT /statements, multipart File, Password, statementType (as the Bank's ARAF integration does). */
+  async uploadStatementPdf(pdf: Buffer, fileName: string, statementType: 'BUSINESS' | 'CONSUMER',
+    permission: { consentRecorded: boolean; stagingApproved: boolean; syntheticApproved?: boolean }) {
+    if (!permission.stagingApproved || (!permission.consentRecorded && !permission.syntheticApproved))
+      throw new IntegrationError('Periculum', 'Explicit customer consent (or a synthetic test) and staging approval required', false);
+    if (pdf.subarray(0, 5).toString('latin1') !== '%PDF-') throw new IntegrationError('Periculum', 'Statement must be a PDF', false);
+    const form = new FormData();
+    form.append('File', new Blob([new Uint8Array(pdf)], { type: 'application/pdf' }), fileName.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 120));
+    form.append('Password', '');
+    form.append('statementType', statementType);
+    return this.send('PUT', '/statements', form, 120000);
+  }
+  /** Get existing analysis: GET /statements/{statementKey} (processingStatus and analytics). */
+  async getStatement(statementKey: number, permission: { consentRecorded: boolean; stagingApproved: boolean; syntheticApproved?: boolean }) {
+    if (!permission.stagingApproved || (!permission.consentRecorded && !permission.syntheticApproved))
+      throw new IntegrationError('Periculum', 'Explicit customer consent (or a synthetic test) and staging approval required', false);
+    if (!Number.isInteger(statementKey) || statementKey <= 0) throw new IntegrationError('Periculum', 'A valid statement key is required', false);
+    return this.send('GET', `/statements/${statementKey}`, undefined, 30000);
+  }
   /** JSON Statement Analysis: POST /statements/analytics?format=periculum&statementType=business|consumer. */
   async statementAnalytics(statement: PericulumJsonStatement, statementType: 'business' | 'consumer',
     permission: { consentRecorded: boolean; stagingApproved: boolean; syntheticApproved?: boolean }) {
@@ -549,4 +586,53 @@ export function parsePericulumCreditScore(raw: unknown): PericulumCreditScore {
     passCount: Array.isArray(pass) ? pass.length : 0, failCount: Array.isArray(fail) ? fail.length : 0,
     scorecardType: typeof type === 'string' ? type.slice(0, 40) : null, decisionEligible: false,
   };
+}
+
+/** Periculum processingStatus, normalised: PROCESSING (wait), PROCESSED, or a terminal failure code. */
+export function periculumProcessing(raw: unknown): { state: 'PROCESSING' | 'PROCESSED' | 'FAILED'; status: string } {
+  const o = seedObject(Array.isArray(raw) ? raw[0] : raw);
+  const status = String(o.processingStatus ?? o.ProcessingStatus ?? '').trim().toUpperCase().slice(0, 40);
+  if (status === 'PROCESSED') return { state: 'PROCESSED', status };
+  if (status === '' || status === 'UPLOADED' || status === 'PROCESSING') return { state: 'PROCESSING', status: status || 'UPLOADED' };
+  return { state: 'FAILED', status };
+}
+
+/** A minimal single-font PDF (text only), enough for a synthetic statement upload. */
+export function minimalPdf(lines: string[]): Buffer {
+  const esc = (t: string) => t.replace(/[^\x20-\x7e]/g, ' ').replace(/([\\()])/g, '\\$1');
+  const perPage = 50;
+  const pages: string[][] = [];
+  for (let i = 0; i < lines.length; i += perPage) pages.push(lines.slice(i, i + perPage));
+  const objs: string[] = [];
+  const pageIds = pages.map((_, i) => 4 + i * 2);
+  objs[1] = '<< /Type /Catalog /Pages 2 0 R >>';
+  objs[2] = `<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(' ')}] /Count ${pages.length} >>`;
+  objs[3] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>';
+  pages.forEach((pl, i) => {
+    const content = `BT /F1 9 Tf 40 800 Td 12 TL ${pl.map((l) => `(${esc(l)}) Tj T*`).join(' ')} ET`;
+    objs[pageIds[i]!] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents ${pageIds[i]! + 1} 0 R >>`;
+    objs[pageIds[i]! + 1] = `<< /Length ${Buffer.byteLength(content, 'latin1')} >>\nstream\n${content}\nendstream`;
+  });
+  let out = '%PDF-1.4\n';
+  const offsets: number[] = [];
+  for (let i = 1; i < objs.length; i++) { offsets[i] = Buffer.byteLength(out, 'latin1'); out += `${i} 0 obj\n${objs[i]}\nendobj\n`; }
+  const xref = Buffer.byteLength(out, 'latin1');
+  out += `xref\n0 ${objs.length}\n0000000000 65535 f \n${offsets.slice(1).map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}`;
+  out += `trailer\n<< /Size ${objs.length} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(out, 'latin1');
+}
+
+/** The synthetic statement as a PDF: header plus one line per made-up transaction. No customer data. */
+export function syntheticPericulumStatementPdf(endMonthIso: string): { pdf: Buffer; transactionCount: number; fileName: string } {
+  const s = syntheticPericulumStatement(endMonthIso);
+  const money = (n: number) => n.toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const lines = [
+    'SYNTHETIC TEST BANK - STATEMENT OF ACCOUNT (TEST DATA ONLY)',
+    'Account name: CREDIT360 SYNTHETIC TEST BUSINESS LTD    Account number: 0000000000    Currency: NGN',
+    `Period: ${s.transactions[0]!.date} to ${s.transactions[s.transactions.length - 1]!.date}`,
+    '',
+    'Date        Description                                         Debit          Credit         Balance',
+    ...s.transactions.map((t) => `${t.date.padEnd(11)} ${t.description.padEnd(50).slice(0, 50)} ${(t.type === 'Debit' ? money(t.amount) : '').padStart(14)} ${(t.type === 'Credit' ? money(t.amount) : '').padStart(14)} ${money(t.balance).padStart(14)}`),
+  ];
+  return { pdf: minimalPdf(lines), transactionCount: s.transactions.length, fileName: `credit360-synthetic-${endMonthIso.slice(0, 7)}-${Date.now().toString(36)}.pdf` };
 }

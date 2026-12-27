@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { parsePericulumCreditScore, periculumDate, periculumStatementKey, syntheticPericulumStatement } from '../src/integrations/credit-intelligence.js';
+import { minimalPdf, parsePericulumCreditScore, periculumDate, periculumProcessing, periculumStatementKey, syntheticPericulumStatement, syntheticPericulumStatementPdf } from '../src/integrations/credit-intelligence.js';
 import { scoreRetry } from '../src/modules/analysis/periculum-score-routes.js';
 import { abcClient, completeAbcProfile, db, draftMurabaha, getApp, staffLogin, uploadAllRequired, type Client } from './helpers.js';
 
@@ -21,6 +21,21 @@ describe('Periculum credit score contract', () => {
     expect(s.transactions[0]).toMatchObject({ date: '6/2/2026', type: 'Credit' });
     expect(s.transactions.every((t) => ['Credit', 'Debit'].includes(t.type) && t.amount > 0)).toBe(true);
     expect(periculumDate('2026-01-09')).toBe('1/9/2026');
+  });
+  it('writes a valid minimal PDF and a synthetic statement PDF with no customer data', () => {
+    const pdf = minimalPdf(['Hello (world)', 'Line two']);
+    expect(pdf.subarray(0, 5).toString()).toBe('%PDF-');
+    expect(pdf.toString('latin1')).toMatch(/xref[\s\S]*trailer[\s\S]*%%EOF\n$/);
+    const syn = syntheticPericulumStatementPdf('2026-11-01');
+    expect(syn.transactionCount).toBe(48);
+    expect(syn.pdf.toString('latin1')).toContain('SYNTHETIC TEST BANK');
+    expect(syn.pdf.toString('latin1')).not.toMatch(/ABC Manufacturing/i);
+  });
+  it('maps Periculum processing statuses', () => {
+    expect(periculumProcessing({ processingStatus: 'PROCESSED' }).state).toBe('PROCESSED');
+    expect(periculumProcessing({ processingStatus: 'UPLOADED' }).state).toBe('PROCESSING');
+    expect(periculumProcessing({ processingStatus: 'ALTERED' })).toEqual({ state: 'FAILED', status: 'ALTERED' });
+    expect(periculumProcessing({ processingStatus: 'INSUFFIENT BALANCE' }).state).toBe('FAILED');
   });
   it('finds the statement key in object, nested or array replies', () => {
     expect(periculumStatementKey({ key: 5810, processingStatus: 'UPLOADED' })).toBe(5810);
@@ -47,7 +62,7 @@ describe('Periculum credit score routes', () => {
     const cur = (await abc.get(`/api/facilities/${facilityId}`)).body.data.facility;
     await abc.post(`/api/facilities/${facilityId}/submit`, { rowVersion: cur.rowVersion, declaration: true });
     analyst = await staffLogin(a, 'demo.analyst');
-    scoreRetry.delayMs = 0;
+    scoreRetry.delayMs = 0; scoreRetry.pollDelayMs = 0; scoreRetry.pollAttempts = 2;
   });
   afterEach(() => {
     vi.restoreAllMocks();
@@ -55,47 +70,63 @@ describe('Periculum credit score routes', () => {
   });
   const syn = () => `/api/facilities/${facilityId}/periculum-credit-score/synthetic`;
 
+  it('is not available to customers', async () => {
+    expect([401, 403]).toContain((await abc.post(syn())).status);
+  });
   it('is refused while Periculum is switched off, and nothing is sent', async () => {
     const spy = vi.spyOn(globalThis, 'fetch');
     const r = await analyst.post(syn());
     expect(r.status).toBe(422); expect(r.body.error.code).toBe('PERICULUM_DISABLED');
     expect(spy).not.toHaveBeenCalled();
   });
-  it('runs the synthetic test: token, statement analytics, then credit score for the returned key', async () => {
+  it('runs the synthetic test: token, PDF upload, processing check, then credit score for the returned key', async () => {
     Object.assign(process.env, ENABLED);
     const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(json({ access_token: 'tok-12345', expires_in: 300 }))
-      .mockResolvedValueOnce(json({ key: 5810, processingStatus: 'PROCESSED' })).mockResolvedValueOnce(json(score));
+      .mockResolvedValueOnce(json({ key: 5810, processingStatus: 'UPLOADED' }))
+      .mockResolvedValueOnce(json({ key: 5810, processingStatus: 'PROCESSED' }))
+      .mockResolvedValueOnce(json(score));
     const r = await analyst.post(syn());
     expect(r.status).toBe(201);
-    expect(r.body.data).toMatchObject({ status: 'COMPLETED', synthetic: true, statementKey: 5810, calculatedScore: 705, passCount: 3, failCount: 1, decisionEligible: false });
-    const analytics = new URL(String(spy.mock.calls[1]![0]));
-    expect(analytics.pathname).toBe('/statements/analytics');
-    expect(analytics.searchParams.get('format')).toBe('periculum');
-    expect(analytics.searchParams.get('statementType')).toBe('business');
-    const body = JSON.parse(String(spy.mock.calls[1]![1]?.body));
-    expect(body.transactions.length).toBe(48);
-    expect(JSON.stringify(body)).not.toMatch(/ABC Manufacturing|treasury@/i);
-    expect(String(spy.mock.calls[2]![0])).toBe('https://api.insights-periculum.io/creditscore/5810');
+    expect(r.body.data).toMatchObject({ status: 'COMPLETED', synthetic: true, statementKey: 5810, calculatedScore: 705, passCount: 3, failCount: 1, transactionCount: 48, decisionEligible: false });
+    const [upUrl, upInit] = spy.mock.calls[1]!;
+    expect(String(upUrl)).toBe('https://api.insights-periculum.io/statements');
+    expect(upInit?.method).toBe('PUT');
+    const form = upInit?.body as FormData;
+    expect(form.get('statementType')).toBe('BUSINESS');
+    expect(form.get('Password')).toBe('');
+    const file = form.get('File') as File;
+    expect(file.type).toBe('application/pdf');
+    expect(Buffer.from(await file.arrayBuffer()).subarray(0, 5).toString()).toBe('%PDF-');
+    expect(String(spy.mock.calls[2]![0])).toBe('https://api.insights-periculum.io/statements/5810');
+    expect(String(spy.mock.calls[3]![0])).toBe('https://api.insights-periculum.io/creditscore/5810');
     const list = await analyst.get(`/api/facilities/${facilityId}/periculum-credit-scores`);
     expect(list.body.data.checks[0]).toMatchObject({ calculatedScore: 705, synthetic: true });
   });
-  it('records Periculum’s refusal message (digits masked) when analytics is rejected', async () => {
+  it('records Periculum’s refusal message (digits masked) when the upload is rejected', async () => {
     Object.assign(process.env, ENABLED);
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(json({ access_token: 'tok-12345' }))
       .mockResolvedValueOnce(json({ message: 'Insufficient units for account 12345678' }, 400));
     const r = await analyst.post(syn());
     expect(r.body.data).toMatchObject({ status: 'FAILED', failedStep: 'ANALYTICS' });
-    expect(r.body.data.errorCode).toBe('ANALYTICS:HTTP 400: Insufficient units for account #');
+    expect(r.body.data.errorCode).toBe('UPLOAD:HTTP 400: Insufficient units for account #');
   });
-  it('keeps the analysed statement when scoring is not ready, and a retry completes it', async () => {
+  it('reports a statement Periculum could not analyse (e.g. ALTERED)', async () => {
+    Object.assign(process.env, ENABLED);
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(json({ access_token: 'tok-12345', expires_in: 300 }))
+      .mockResolvedValueOnce(json({ key: 5900 })).mockResolvedValueOnce(json({ key: 5900, processingStatus: 'ALTERED' }));
+    const r = await analyst.post(syn());
+    expect(r.body.data).toMatchObject({ status: 'FAILED', statementKey: 5900, errorCode: 'ANALYSIS:ALTERED' });
+  });
+  it('keeps the uploaded statement while still processing, and a retry completes it', async () => {
     Object.assign(process.env, ENABLED);
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(json({ access_token: 'tok-12345', expires_in: 300 }))
       .mockResolvedValueOnce(json({ key: 6000 }))
-      .mockResolvedValue(json({ message: 'Statement still processing' }, 409));
+      .mockResolvedValue(json({ key: 6000, processingStatus: 'PROCESSING' }));
     const r = await analyst.post(syn());
     expect(r.body.data).toMatchObject({ status: 'STATEMENT_ONLY', statementKey: 6000, failedStep: 'CREDIT_SCORE' });
     vi.restoreAllMocks();
-    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(json({ access_token: 'tok-12345', expires_in: 300 })).mockResolvedValueOnce(json(score));
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(json({ access_token: 'tok-12345', expires_in: 300 }))
+      .mockResolvedValueOnce(json({ key: 6000, processingStatus: 'PROCESSED' })).mockResolvedValueOnce(json(score));
     const again = await analyst.post(`/api/facilities/${facilityId}/periculum-credit-score/${r.body.data.id}/retry`);
     expect(again.body.data).toMatchObject({ status: 'COMPLETED', statementKey: 6000, calculatedScore: 705 });
   });
@@ -110,8 +141,7 @@ describe('Periculum credit score routes', () => {
     expect((await analyst.post(url)).body.error.code).toBe('PERICULUM_STATEMENTS');
     expect(spy).not.toHaveBeenCalled();
   });
-  it('keeps results immutable and is not available to customers', async () => {
+  it('keeps results immutable', async () => {
     await expect(db().query(`UPDATE periculum_credit_score_check SET calculated_score=999 WHERE facility_id=$1`, [facilityId])).rejects.toThrow();
-    expect([401, 403]).toContain((await abc.post(syn())).status);
   });
 });

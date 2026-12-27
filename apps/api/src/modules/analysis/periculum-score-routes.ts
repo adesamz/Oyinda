@@ -7,19 +7,20 @@ import { loadFacility } from '../facilities/access.js';
 import { audit } from '../audit/audit.js';
 import { IntegrationError } from '../../integrations/types.js';
 import {
-  parsePericulumCreditScore, periculumDate, periculumStatementKey, stagingPericulumClient, syntheticPericulumStatement,
-  type PericulumInsightsClient, type PericulumJsonStatement,
+  parsePericulumCreditScore, periculumProcessing, periculumStatementKey, stagingPericulumClient, syntheticPericulumStatementPdf,
+  type PericulumInsightsClient,
 } from '../../integrations/credit-intelligence.js';
+import { getObject } from '../documents/storage.js';
 
 const params = z.object({ id: z.uuid() });
-const limit = { config: { rateLimit: { max: 5, timeWindow: '1 hour' } } };
+const limit = { config: { rateLimit: { max: 10, timeWindow: '1 hour' } } };
 const realApproved = () => process.env.APP_ENV === 'staging' && process.env.PERICULUM_REAL_STAGING_APPROVED === 'true';
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** Safe, short error code for the record (provider messages already have digits masked). */
 const errorCode = (step: string, e: unknown) => `${step}:${(e instanceof IntegrationError ? e.message : 'unexpected error')
   .replace(/^Periculum:\s*/, '').replace('Provider request failed ', '').replace(/^\(HTTP (\d{3})\)/, 'HTTP $1').slice(0, 150)}`;
 /** Delay between credit-score attempts while Periculum finishes processing the statement (test hook). */
-export const scoreRetry = { attempts: 3, delayMs: 5000 };
+export const scoreRetry = { attempts: 3, delayMs: 5000, pollAttempts: 8, pollDelayMs: 5000 };
 
 const publicRow = (r: any) => ({
   id: r.id, synthetic: r.synthetic, status: r.status, failedStep: r.failed_step,
@@ -38,14 +39,15 @@ const publicRow = (r: any) => ({
 export async function periculumScoreRoutes(app: FastifyInstance) {
   const db = getPool();
 
-  async function run(client: PericulumInsightsClient, ctx: { facility: any; staffId: string; synthetic: boolean; consentId: string | null; statement: PericulumJsonStatement; statementType: 'business' | 'consumer'; actor: any }) {
+  async function run(client: PericulumInsightsClient, ctx: { facility: any; staffId: string; synthetic: boolean; consentId: string | null;
+    pdf: Buffer; fileName: string; transactionCount: number; statementType: 'BUSINESS' | 'CONSUMER'; actor: any }) {
     const permission = { consentRecorded: !ctx.synthetic, stagingApproved: true, syntheticApproved: ctx.synthetic };
     const insert = (v: Record<string, unknown>) => one<any>(db,
       `INSERT INTO periculum_credit_score_check(facility_id,customer_id,synthetic,consent_id,status,failed_step,statement_key,transaction_count,
         base_score,rules_score,calculated_score,did_pass,pass_count,fail_count,scorecard_type,error_code,requested_by)
        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING *`,
       [ctx.facility.id, ctx.facility.customer_id, ctx.synthetic, ctx.consentId, v.status, v.failedStep ?? null, v.statementKey ?? null,
-        ctx.statement.transactions.length, v.baseScore ?? null, v.rulesScore ?? null, v.calculatedScore ?? null, v.didPass ?? null,
+        ctx.transactionCount, v.baseScore ?? null, v.rulesScore ?? null, v.calculatedScore ?? null, v.didPass ?? null,
         v.passCount ?? null, v.failCount ?? null, v.scorecardType ?? null, v.errorCode ?? null, ctx.staffId]);
     const finish = async (row: any, outcome: 'SUCCESS' | 'FAILURE') => {
       await audit(db, ctx.actor, { action: outcome === 'SUCCESS' ? 'PERICULUM_CREDIT_SCORE_COMPLETED' : 'PERICULUM_CREDIT_SCORE_FAILED',
@@ -53,13 +55,27 @@ export async function periculumScoreRoutes(app: FastifyInstance) {
         metadata: { provider: 'Periculum', synthetic: ctx.synthetic, status: row.status, decisionEligible: false } });
       return publicRow(row);
     };
+    // 1. Upload the PDF statement (PUT /statements), as the Bank's ARAF integration does.
     let statementKey: number | null;
     try {
-      statementKey = periculumStatementKey(await client.statementAnalytics(ctx.statement, ctx.statementType, permission));
+      statementKey = periculumStatementKey(await client.uploadStatementPdf(ctx.pdf, ctx.fileName, ctx.statementType, permission));
     } catch (e) {
-      return finish(await insert({ status: 'FAILED', failedStep: 'ANALYTICS', errorCode: errorCode('ANALYTICS', e) }), 'FAILURE');
+      return finish(await insert({ status: 'FAILED', failedStep: 'ANALYTICS', errorCode: errorCode('UPLOAD', e) }), 'FAILURE');
     }
-    if (!statementKey) return finish(await insert({ status: 'FAILED', failedStep: 'ANALYTICS', errorCode: 'ANALYTICS:no statement key in reply' }), 'FAILURE');
+    if (!statementKey) return finish(await insert({ status: 'FAILED', failedStep: 'ANALYTICS', errorCode: 'UPLOAD:no statement key in reply' }), 'FAILURE');
+    // 2. Wait for Periculum to process it (GET /statements/{key}).
+    let processing = { state: 'PROCESSING', status: 'UPLOADED' } as ReturnType<typeof periculumProcessing>;
+    for (let i = 0; i < scoreRetry.pollAttempts; i++) {
+      try { processing = periculumProcessing(await client.getStatement(statementKey, permission)); }
+      catch (e) { processing = { state: 'PROCESSING', status: errorCode('STATUS', e) }; }
+      if (processing.state !== 'PROCESSING') break;
+      if (i < scoreRetry.pollAttempts - 1) await sleep(scoreRetry.pollDelayMs);
+    }
+    if (processing.state === 'FAILED')
+      return finish(await insert({ status: 'FAILED', failedStep: 'ANALYTICS', statementKey, errorCode: `ANALYSIS:${processing.status}` }), 'FAILURE');
+    if (processing.state === 'PROCESSING')
+      return finish(await insert({ status: 'STATEMENT_ONLY', failedStep: 'CREDIT_SCORE', statementKey, errorCode: `STILL PROCESSING:${processing.status}` }), 'FAILURE');
+    // 3. Score it (POST /creditscore/{key}).
     let lastError: unknown;
     for (let attempt = 1; attempt <= scoreRetry.attempts; attempt++) {
       try {
@@ -91,8 +107,9 @@ export async function periculumScoreRoutes(app: FastifyInstance) {
     const client = stagingPericulumClient();
     if (!client) throw unprocessable('PERICULUM_DISABLED', 'Periculum staging access is not configured.');
     const lastMonth = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth() - 1, 1)).toISOString();
-    const result = await run(client, { facility: f, staffId: staff.id, synthetic: true, consentId: null,
-      statement: syntheticPericulumStatement(lastMonth), statementType: 'business', actor: actorOf(req) });
+    const syn = syntheticPericulumStatementPdf(lastMonth);
+    const result = await run(client, { facility: f, staffId: staff.id, synthetic: true, consentId: null, pdf: syn.pdf, fileName: syn.fileName,
+      transactionCount: syn.transactionCount, statementType: 'BUSINESS', actor: actorOf(req) });
     return ok(reply, result, 201);
   });
 
@@ -109,25 +126,17 @@ export async function periculumScoreRoutes(app: FastifyInstance) {
     const recent = await maybe(db, `SELECT 1 FROM periculum_credit_score_check WHERE facility_id=$1 AND synthetic=false AND status='COMPLETED'
       AND created_at > now() - interval '24 hours'`, [f.id]);
     if (recent) throw unprocessable('PERICULUM_REPEAT', 'A Periculum credit score already exists for this application in the past 24 hours.');
-    const statements = await q<any>(db, `SELECT id,status,currency FROM bank_statement WHERE facility_id=$1`, [f.id]);
-    if (!statements.length || statements.some((s) => s.status !== 'VALIDATED' || s.currency !== 'NGN'))
-      throw unprocessable('PERICULUM_STATEMENTS', 'All statements on this application must be validated NGN statements first.');
-    const txns = await q<any>(db, `SELECT t.txn_date,t.description_norm,t.description_raw,t.credit_minor,t.debit_minor,t.balance_minor,t.uncertain
-      FROM bank_transaction t JOIN bank_statement s ON s.id=t.statement_id WHERE s.facility_id=$1 AND s.status='VALIDATED'
-      ORDER BY t.txn_date,t.line_no LIMIT 20001`, [f.id]);
-    const usable = txns.filter((t) => !t.uncertain && t.txn_date && (Number(t.credit_minor) > 0) !== (Number(t.debit_minor) > 0));
-    if (!usable.length || txns.length > 20000) throw unprocessable('PERICULUM_TRANSACTIONS', 'Validated, unambiguous transactions (up to 20,000) are required.');
-    const statement: PericulumJsonStatement = {
-      statementName: `Credit360 ${f.facility_ref ?? f.id}`,
-      transactions: usable.map((t) => {
-        const credit = Number(t.credit_minor) > 0;
-        return { date: periculumDate(t.txn_date instanceof Date ? t.txn_date.toISOString() : String(t.txn_date)),
-          description: String(t.description_norm || t.description_raw || 'Bank transaction').slice(0, 300),
-          balance: t.balance_minor === null ? 0 : Number(t.balance_minor) / 100,
-          amount: (credit ? Number(t.credit_minor) : Number(t.debit_minor)) / 100, type: credit ? 'Credit' as const : 'Debit' as const };
-      }),
-    };
-    const result = await run(client, { facility: f, staffId: staff.id, synthetic: false, consentId: consent.id, statement, statementType: 'business', actor: actorOf(req) });
+    // The most recent validated NGN statement, sent as its original PDF (as the Bank's ARAF integration does).
+    const st = await maybe<any>(db, `SELECT s.id, s.period_end, v.storage_key, v.enc_wrapped_key, v.enc_iv, v.enc_tag, v.detected_mime,
+        (SELECT count(*)::int FROM bank_transaction t WHERE t.statement_id=s.id) AS txn_count
+      FROM bank_statement s JOIN document_version v ON v.id=s.document_version_id
+      WHERE s.facility_id=$1 AND s.status='VALIDATED' AND s.currency='NGN' ORDER BY s.period_end DESC LIMIT 1`, [f.id]);
+    if (!st) throw unprocessable('PERICULUM_STATEMENTS', 'A validated NGN bank statement is required first.');
+    if (st.detected_mime !== 'application/pdf') throw unprocessable('PERICULUM_STATEMENTS', 'The validated statement must be a PDF to send to Periculum.');
+    const pdf = await getObject(st);
+    const result = await run(client, { facility: f, staffId: staff.id, synthetic: false, consentId: consent.id, pdf,
+      fileName: `${f.facility_ref ?? f.id}-statement-${st.id.slice(0, 8)}.pdf`, transactionCount: st.txn_count ?? 0,
+      statementType: 'BUSINESS', actor: actorOf(req) });
     return ok(reply, result, 201);
   });
 
@@ -145,6 +154,8 @@ export async function periculumScoreRoutes(app: FastifyInstance) {
     const permission = { consentRecorded: !prior.synthetic, stagingApproved: true, syntheticApproved: prior.synthetic };
     let row;
     try {
+      const processing = periculumProcessing(await client.getStatement(Number(prior.statement_key), permission));
+      if (processing.state !== 'PROCESSED') throw new IntegrationError('Periculum', `Statement not ready (${processing.status})`, false);
       const score = parsePericulumCreditScore(await client.creditScore(Number(prior.statement_key), permission));
       row = await one<any>(db, `INSERT INTO periculum_credit_score_check(facility_id,customer_id,synthetic,consent_id,status,statement_key,transaction_count,
         base_score,rules_score,calculated_score,did_pass,pass_count,fail_count,scorecard_type,requested_by)
