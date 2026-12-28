@@ -46,78 +46,84 @@ export class PericulumInsightsClient {
     this.baseUrl = httpsEndpoint(options.baseUrl);
     if (!options.clientId || !options.clientSecret) throw new Error('Periculum Insights OAuth client credentials required');
   }
-  private async accessToken() {
-    if (this.token && Date.now() < this.token.expiresAt) return this.token.value;
-    const raw = await httpJson('Periculum', this.authUrl, {
-      method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
-      body: new URLSearchParams({ grant_type: 'client_credentials', client_id: this.options.clientId, client_secret: this.options.clientSecret }).toString(),
-    }, this.options.transport ?? fetch);
+  private async accessToken(force = false) {
+    if (!force && this.token && Date.now() < this.token.expiresAt) return this.token.value;
+    const t0 = Date.now();
+    let raw: unknown;
+    try {
+      raw = await httpJson('Periculum', this.authUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+        body: new URLSearchParams({ grant_type: 'client_credentials', client_id: this.options.clientId, client_secret: this.options.clientSecret }).toString(),
+      }, this.options.transport ?? fetch);
+    } catch (e) {
+      const status = e instanceof IntegrationError ? /HTTP (\d{3})/.exec(e.message)?.[1] : undefined;
+      logPericulum({ method: 'POST', path: 'oauth/token', status: status ? Number(status) : null, durationMs: Date.now() - t0,
+        classification: status === '400' || status === '401' ? 'INVALID_CREDENTIALS' : 'TOKEN_UNAVAILABLE' });
+      if (status === '400' || status === '401') throw new IntegrationError('Periculum', `OAuth sign-in refused (HTTP ${status}): check client ID and secret`, false);
+      throw e;
+    }
     const parsed = TokenResponse.safeParse(raw);
     if (!parsed.success) throw new IntegrationError('Periculum', 'OAuth response did not contain a valid access token', false);
+    logPericulum({ method: 'POST', path: 'oauth/token', status: 200, durationMs: Date.now() - t0, classification: 'OK' });
     this.token = { value: parsed.data.access_token, expiresAt: Date.now() + Math.max(0, (parsed.data.expires_in ?? 300) - 60) * 1000 };
     return this.token.value;
+  }
+  /**
+   * The single path for every Periculum API call: fixed origin, Bearer token, timeout, one retry with a fresh token on
+   * HTTP 401, and a safe diagnostic log line (no secrets, tokens, BVNs or customer data). Errors keep the status, a short
+   * digit-masked provider message (or "empty body") and Periculum's request ID.
+   */
+  private async call(method: 'GET' | 'POST' | 'PUT', path: string, opts: { json?: unknown; form?: FormData; query?: Record<string, string>; timeoutMs?: number } = {}): Promise<unknown> {
+    const url = new URL(path, this.baseUrl);
+    if (url.origin !== this.baseUrl.origin) throw new Error('Invalid Periculum endpoint');
+    for (const [k, v] of Object.entries(opts.query ?? {})) url.searchParams.set(k, v);
+    const logPath = url.pathname.replace(/\/\d+(?=\/|$)/g, '/{key}') + (opts.query ? `?${Object.keys(opts.query).join('&')}` : '');
+    const attempt = async (bearer: string) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 60000);
+      const t0 = Date.now();
+      try {
+        const headers: Record<string, string> = { authorization: `Bearer ${bearer}`, accept: 'application/json' };
+        if (opts.json !== undefined) headers['content-type'] = 'application/json';
+        // For multipart, fetch sets the content type and boundary itself.
+        const res = await (this.options.transport ?? fetch)(url, { method, redirect: 'error', cache: 'no-store', signal: controller.signal, headers,
+          body: opts.form ?? (opts.json === undefined ? undefined : JSON.stringify(opts.json)) });
+        const text = await res.text();
+        return { res, text, durationMs: Date.now() - t0 };
+      } catch (error) {
+        const timedOut = error instanceof Error && error.name === 'AbortError';
+        logPericulum({ method, path: logPath, status: null, durationMs: Date.now() - t0, classification: timedOut ? 'TIMEOUT' : 'NETWORK' });
+        throw new IntegrationError('Periculum', timedOut ? 'Request timed out' : 'Provider request could not be completed');
+      } finally { clearTimeout(timer); }
+    };
+    let r = await attempt(await this.accessToken());
+    if (r.res.status === 401) {
+      logPericulum(diagnostic(method, logPath, r.res, r.text, r.durationMs));
+      r = await attempt(await this.accessToken(true));
+    }
+    const d = diagnostic(method, logPath, r.res, r.text, r.durationMs);
+    logPericulum(d);
+    if (!r.res.ok) {
+      const detail = providerMessage(r.text) || (r.text.trim() ? ': unreadable body' : ': empty body');
+      throw new IntegrationError('Periculum', `Provider request failed (HTTP ${r.res.status})${detail}${d.requestId ? ` [ref ${d.requestId}]` : ''}`,
+        r.res.status === 429 || r.res.status >= 500);
+    }
+    try { return JSON.parse(r.text); } catch { throw new IntegrationError('Periculum', 'Unexpected JSON response format', false); }
   }
   /** Identity Verification (Nigeria), BVN-First Flow step 1: POST /verify/bvn/prevalidate {"bvn"}. */
   async validateBvn(bvn: string, permission: { consentRecorded: boolean; stagingApproved: boolean }) {
     if (!permission.consentRecorded || !permission.stagingApproved) throw new IntegrationError('Periculum', 'Explicit customer consent and staging approval required', false);
     if (!/^\d{11}$/.test(bvn)) throw new IntegrationError('Periculum', 'A valid 11-digit BVN is required', false);
-    const bearer = await this.accessToken();
-    const url = new URL('/verify/bvn/prevalidate', this.baseUrl);
-    if (url.origin !== this.baseUrl.origin) throw new Error('Invalid Periculum endpoint');
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 20000);
-    try {
-      const res = await (this.options.transport ?? fetch)(url, { method: 'POST', redirect: 'error', cache: 'no-store', signal: controller.signal,
-        headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify({ bvn }) });
-      const text = await res.text();
-      if (!res.ok) throw new IntegrationError('Periculum', `Provider request failed (HTTP ${res.status})${providerMessage(text)}`, res.status === 429 || res.status >= 500);
-      let data: unknown;
-      try { data = JSON.parse(text); } catch { throw new IntegrationError('Periculum', 'Unexpected JSON response format', false); }
-      if (typeof data !== 'object' || data === null || Array.isArray(data)) throw new IntegrationError('Periculum', 'Unexpected JSON response format', false);
-      return data;
-    } catch (error) {
-      if (error instanceof IntegrationError) throw error;
-      throw new IntegrationError('Periculum', error instanceof Error && error.name === 'AbortError' ? 'Request timed out' : 'Provider request could not be completed');
-    } finally { clearTimeout(timer); }
+    const data = await this.call('POST', '/verify/bvn/prevalidate', { json: { bvn }, timeoutMs: 20000 });
+    if (typeof data !== 'object' || data === null || Array.isArray(data)) throw new IntegrationError('Periculum', 'Unexpected JSON response format', false);
+    return data;
   }
-  /** POST JSON to a fixed path; keeps Periculum's short (digit-masked) error message for diagnosis. Arrays are allowed. */
   private async postJson(path: string, body: unknown, query?: Record<string, string>, timeoutMs = 60000): Promise<unknown> {
-    const bearer = await this.accessToken();
-    const url = new URL(path, this.baseUrl);
-    if (url.origin !== this.baseUrl.origin) throw new Error('Invalid Periculum endpoint');
-    for (const [k, v] of Object.entries(query ?? {})) url.searchParams.set(k, v);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      const res = await (this.options.transport ?? fetch)(url, { method: 'POST', redirect: 'error', cache: 'no-store', signal: controller.signal,
-        headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json', accept: 'application/json' },
-        body: body === undefined ? undefined : JSON.stringify(body) });
-      const text = await res.text();
-      if (!res.ok) throw new IntegrationError('Periculum', `Provider request failed (HTTP ${res.status})${providerMessage(text)}`, res.status === 429 || res.status >= 500);
-      try { return JSON.parse(text); } catch { throw new IntegrationError('Periculum', 'Unexpected JSON response format', false); }
-    } catch (error) {
-      if (error instanceof IntegrationError) throw error;
-      throw new IntegrationError('Periculum', error instanceof Error && error.name === 'AbortError' ? 'Request timed out' : 'Provider request could not be completed');
-    } finally { clearTimeout(timer); }
+    return this.call('POST', path, { json: body, query, timeoutMs });
   }
-  /** Authenticated request with any body; keeps Periculum's short (digit-masked) error message. */
   private async send(method: 'GET' | 'PUT', path: string, body?: FormData, timeoutMs = 90000): Promise<unknown> {
-    const bearer = await this.accessToken();
-    const url = new URL(path, this.baseUrl);
-    if (url.origin !== this.baseUrl.origin) throw new Error('Invalid Periculum endpoint');
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      const res = await (this.options.transport ?? fetch)(url, { method, redirect: 'error', cache: 'no-store', signal: controller.signal,
-        headers: { authorization: `Bearer ${bearer}`, accept: 'application/json' }, body });
-      const text = await res.text();
-      if (!res.ok) throw new IntegrationError('Periculum', `Provider request failed (HTTP ${res.status})${providerMessage(text)}`, res.status === 429 || res.status >= 500);
-      try { return JSON.parse(text); } catch { throw new IntegrationError('Periculum', 'Unexpected JSON response format', false); }
-    } catch (error) {
-      if (error instanceof IntegrationError) throw error;
-      throw new IntegrationError('Periculum', error instanceof Error && error.name === 'AbortError' ? 'Request timed out' : 'Provider request could not be completed');
-    } finally { clearTimeout(timer); }
+    return this.call(method, path, { form: body, timeoutMs });
   }
   /** Submit PDF statement: PUT /statements, multipart File, Password, statementType (as the Bank's ARAF integration does). */
   async uploadStatementPdf(pdf: Buffer, fileName: string, statementType: 'BUSINESS' | 'CONSUMER',
@@ -155,14 +161,9 @@ export class PericulumInsightsClient {
   /** The published Insights API documents POST /statements/transaction-analytics. */
   async businessTransactionAnalytics(payload: unknown, permission: { consentRecorded: boolean; stagingApproved: boolean }) {
     if (!permission.consentRecorded || !permission.stagingApproved) throw new IntegrationError('Periculum', 'Explicit customer consent and staging approval required', false);
-    const bearer = await this.accessToken();
-    const url = new URL('/statements/transaction-analytics', this.baseUrl);
-    // Prevent redirects or unexpected path substitution from forwarding credentials.
-    if (url.origin !== this.baseUrl.origin) throw new Error('Invalid Periculum endpoint');
-    return httpJson('Periculum', url, {
-      method: 'POST', headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json', accept: 'application/json' },
-      body: JSON.stringify(payload),
-    }, this.options.transport ?? fetch);
+    const data = await this.call('POST', '/statements/transaction-analytics', { json: payload, timeoutMs: 15000 });
+    if (typeof data !== 'object' || data === null || Array.isArray(data)) throw new IntegrationError('Periculum', 'Unexpected JSON response format', false);
+    return data;
   }
 }
 
@@ -635,4 +636,36 @@ export function syntheticPericulumStatementPdf(endMonthIso: string): { pdf: Buff
     ...s.transactions.map((t) => `${t.date.padEnd(11)} ${t.description.padEnd(50).slice(0, 50)} ${(t.type === 'Debit' ? money(t.amount) : '').padStart(14)} ${(t.type === 'Credit' ? money(t.amount) : '').padStart(14)} ${money(t.balance).padStart(14)}`),
   ];
   return { pdf: minimalPdf(lines), transactionCount: s.transactions.length, fileName: `credit360-synthetic-${endMonthIso.slice(0, 7)}-${Date.now().toString(36)}.pdf` };
+}
+
+export type PericulumDiagnostic = {
+  method: string; path: string; status: number | null; contentType?: string | null; requestId?: string | null;
+  durationMs: number; classification: string; body?: string;
+};
+const REQUEST_ID_HEADERS = ['x-request-id', 'x-correlation-id', 'request-id', 'x-amzn-requestid', 'x-amz-cf-id', 'cf-ray', 'traceparent'];
+/** Error category from an HTTP status. */
+export function classifyPericulum(status: number): string {
+  if (status >= 200 && status < 300) return 'OK';
+  if (status === 400) return 'BAD_REQUEST';
+  if (status === 401) return 'UNAUTHORISED';
+  if (status === 403) return 'PERMISSION_DENIED';
+  if (status === 404) return 'NOT_FOUND';
+  if (status === 409 || status === 422) return 'REJECTED';
+  if (status === 429) return 'RATE_LIMITED';
+  return status >= 500 ? 'PROVIDER_ERROR' : 'HTTP_ERROR';
+}
+function diagnostic(method: string, path: string, res: Response, text: string, durationMs: number): PericulumDiagnostic {
+  const header = (n: string) => res.headers?.get?.(n) ?? null;
+  const requestId = REQUEST_ID_HEADERS.map(header).find((v) => v) ?? null;
+  return {
+    method, path, status: res.status, contentType: header('content-type'), requestId: requestId ? requestId.replace(/[^\w.:/-]/g, '').slice(0, 100) : null,
+    durationMs, classification: classifyPericulum(res.status),
+    // Only for failures, and sanitised: digit runs masked, 200 characters at most. Successful bodies (customer data) are never logged.
+    ...(res.ok ? {} : { body: text.trim() ? (providerMessage(text).replace(/^: /, '') || '(unreadable)').slice(0, 200) : '(empty body)' }),
+  };
+}
+/** One JSON line per Periculum call in the server log (Render). Test hook: set periculumLog.sink. */
+export const periculumLog: { sink: (line: string) => void } = { sink: (line) => console.warn(line) };
+function logPericulum(d: PericulumDiagnostic) {
+  periculumLog.sink(JSON.stringify({ event: 'periculum_call', env: process.env.APP_ENV ?? 'unknown', ...d }));
 }
