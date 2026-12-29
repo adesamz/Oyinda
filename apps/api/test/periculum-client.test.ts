@@ -66,9 +66,21 @@ describe('Periculum settings', () => {
     const form = new URLSearchParams(String(t.mock.calls[0]![1]?.body));
     expect(form.get('client_id')).toBe('insights-sterlingbankng-api');
     expect(form.get('client_secret')).toBe(SECRET);
-    expect(parsedLogs()[0]).toMatchObject({ clientId: 'insights-sterlingbankng-api', whitespaceTrimmed: { clientId: true, clientSecret: true } });
+    expect(parsedLogs()[0]).toMatchObject({ clientId: 'insights-sterlingbankng-api', whitespaceTrimmed: { clientId: true, clientSecret: true },
+      secretHints: { sameAsWebhookSecret: false, looksLikeOAuthClientSecret: false } });
     expect(logs.join()).not.toContain(SECRET);
   });
+});
+
+it('flags (yes/no only) a client secret that equals the webhook encryption key', async () => {
+  const t = vi.fn<typeof fetch>().mockResolvedValueOnce(json({ error: 'unauthorized_client', error_description: 'Invalid client secret' }, 401));
+  const KEY = 'AbCdEfGhIjKlMnOpQrStUvWxYz012345';
+  const c = stagingPericulumClient({ APP_ENV: 'staging', PERICULUM_STAGING_APPROVED: 'true', PERICULUM_CLIENT_ID: 'insights-sterlingbankng-api',
+    PERICULUM_CLIENT_SECRET: KEY, PERICULUM_WEBHOOK_SECRET: KEY, PERICULUM_AUTH_URL: 'https://insightsb2b.auth-periculum.app/realms/prod/protocol/openid-connect/token',
+    PERICULUM_BASE_URL: 'https://api.insights-periculum.io' } as NodeJS.ProcessEnv, t)!;
+  await expect(c.getStatement(1, ok)).rejects.toThrow('Invalid client secret');
+  expect(parsedLogs()[0].secretHints).toEqual({ sameAsWebhookSecret: true, looksLikeOAuthClientSecret: true });
+  expect(logs.join()).not.toContain(KEY);
 });
 
 describe('Periculum client: request contracts', () => {

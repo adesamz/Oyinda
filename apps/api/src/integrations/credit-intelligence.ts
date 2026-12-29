@@ -41,7 +41,7 @@ export class PericulumInsightsClient {
   private token: { value: string; expiresAt: number } | null = null;
   private authUrl: URL;
   private baseUrl: URL;
-  constructor(private options: { authUrl: string; baseUrl: string; clientId: string; clientSecret: string; transport?: Transport; trimmed?: { clientId: boolean; clientSecret: boolean } }) {
+  constructor(private options: { authUrl: string; baseUrl: string; clientId: string; clientSecret: string; transport?: Transport; trimmed?: { clientId: boolean; clientSecret: boolean }; secretHints?: { sameAsWebhookSecret: boolean; looksLikeOAuthClientSecret: boolean } }) {
     this.authUrl = httpsEndpoint(options.authUrl);
     this.baseUrl = httpsEndpoint(options.baseUrl);
     if (!options.clientId || !options.clientSecret) throw new Error('Periculum Insights OAuth client credentials required');
@@ -72,7 +72,8 @@ export class PericulumInsightsClient {
         contentType: res.headers?.get?.('content-type') ?? null, body: [clean(code), clean(description)].filter(Boolean).join(': ') || (text.trim() ? '(unreadable)' : '(empty body)'),
         // Public identifier only (never the secret), plus whether stray whitespace was removed from either setting.
         clientId: this.options.clientId.replace(/[^\w.-]/g, '').slice(0, 80), authHost: this.authUrl.host + this.authUrl.pathname,
-        whitespaceTrimmed: this.options.trimmed ?? { clientId: false, clientSecret: false } });
+        whitespaceTrimmed: this.options.trimmed ?? { clientId: false, clientSecret: false },
+        ...(this.options.secretHints ? { secretHints: this.options.secretHints } : {}) });
       const reason = [clean(code), clean(description)].filter(Boolean).join(': ');
       throw new IntegrationError('Periculum', `OAuth sign-in refused (HTTP ${res.status})${reason ? `: ${reason}` : ''}`, res.status === 429 || res.status >= 500);
     }
@@ -343,6 +344,11 @@ export function stagingPericulumClient(source: NodeJS.ProcessEnv = process.env, 
   return new PericulumInsightsClient({
     authUrl: auth.toString(), baseUrl: base.toString(), clientId, clientSecret, transport,
     trimmed: { clientId: clientId !== source.PERICULUM_CLIENT_ID, clientSecret: clientSecret !== source.PERICULUM_CLIENT_SECRET },
+    // Yes/no hints only (never the values): a swapped encryption key is a common cause of "Invalid client secret".
+    secretHints: {
+      sameAsWebhookSecret: !!source.PERICULUM_WEBHOOK_SECRET && clientSecret === source.PERICULUM_WEBHOOK_SECRET.trim(),
+      looksLikeOAuthClientSecret: /^[A-Za-z0-9]{32}$/.test(clientSecret),
+    },
   });
 }
 
@@ -659,6 +665,7 @@ export type PericulumDiagnostic = {
   method: string; path: string; status: number | null; contentType?: string | null; requestId?: string | null;
   durationMs: number; classification: string; body?: string;
   clientId?: string; authHost?: string; whitespaceTrimmed?: { clientId: boolean; clientSecret: boolean };
+  secretHints?: { sameAsWebhookSecret: boolean; looksLikeOAuthClientSecret: boolean };
 };
 const REQUEST_ID_HEADERS = ['x-request-id', 'x-correlation-id', 'request-id', 'x-amzn-requestid', 'x-amz-cf-id', 'cf-ray', 'traceparent'];
 /** Error category from an HTTP status. */
