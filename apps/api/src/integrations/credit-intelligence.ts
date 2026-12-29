@@ -49,23 +49,35 @@ export class PericulumInsightsClient {
   private async accessToken(force = false) {
     if (!force && this.token && Date.now() < this.token.expiresAt) return this.token.value;
     const t0 = Date.now();
-    let raw: unknown;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    let res: Response; let text: string;
     try {
-      raw = await httpJson('Periculum', this.authUrl, {
-        method: 'POST',
+      res = await (this.options.transport ?? fetch)(this.authUrl, { method: 'POST', redirect: 'error', cache: 'no-store', signal: controller.signal,
         headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
-        body: new URLSearchParams({ grant_type: 'client_credentials', client_id: this.options.clientId, client_secret: this.options.clientSecret }).toString(),
-      }, this.options.transport ?? fetch);
-    } catch (e) {
-      const status = e instanceof IntegrationError ? /HTTP (\d{3})/.exec(e.message)?.[1] : undefined;
-      logPericulum({ method: 'POST', path: 'oauth/token', status: status ? Number(status) : null, durationMs: Date.now() - t0,
-        classification: status === '400' || status === '401' ? 'INVALID_CREDENTIALS' : 'TOKEN_UNAVAILABLE' });
-      if (status === '400' || status === '401') throw new IntegrationError('Periculum', `OAuth sign-in refused (HTTP ${status}): check client ID and secret`, false);
-      throw e;
+        body: new URLSearchParams({ grant_type: 'client_credentials', client_id: this.options.clientId, client_secret: this.options.clientSecret }).toString() });
+      text = await res.text();
+    } catch (error) {
+      const timedOut = error instanceof Error && error.name === 'AbortError';
+      logPericulum({ method: 'POST', path: 'oauth/token', status: null, durationMs: Date.now() - t0, classification: timedOut ? 'TIMEOUT' : 'NETWORK' });
+      throw new IntegrationError('Periculum', timedOut ? 'OAuth sign-in timed out' : 'OAuth sign-in could not be completed');
+    } finally { clearTimeout(timer); }
+    if (!res.ok) {
+      // OAuth error replies (RFC 6749 §5.2) carry only an error code and description: safe to record.
+      let code = '', description = '';
+      try { const o = JSON.parse(text) as Record<string, unknown>; code = String(o.error ?? '').slice(0, 60); description = String(o.error_description ?? '').slice(0, 160); } catch { /* not JSON */ }
+      const clean = (t: string) => t.replace(/\d{6,}/g, '#').replace(/[^\w .,:;()'#/-]/g, ' ').trim();
+      const classification = res.status === 400 || res.status === 401 ? 'INVALID_CREDENTIALS' : 'TOKEN_UNAVAILABLE';
+      logPericulum({ method: 'POST', path: 'oauth/token', status: res.status, durationMs: Date.now() - t0, classification,
+        contentType: res.headers?.get?.('content-type') ?? null, body: [clean(code), clean(description)].filter(Boolean).join(': ') || (text.trim() ? '(unreadable)' : '(empty body)') });
+      const reason = [clean(code), clean(description)].filter(Boolean).join(': ');
+      throw new IntegrationError('Periculum', `OAuth sign-in refused (HTTP ${res.status})${reason ? `: ${reason}` : ''}`, res.status === 429 || res.status >= 500);
     }
+    let raw: unknown;
+    try { raw = JSON.parse(text); } catch { raw = null; }
     const parsed = TokenResponse.safeParse(raw);
     if (!parsed.success) throw new IntegrationError('Periculum', 'OAuth response did not contain a valid access token', false);
-    logPericulum({ method: 'POST', path: 'oauth/token', status: 200, durationMs: Date.now() - t0, classification: 'OK' });
+    logPericulum({ method: 'POST', path: 'oauth/token', status: res.status, durationMs: Date.now() - t0, classification: 'OK' });
     this.token = { value: parsed.data.access_token, expiresAt: Date.now() + Math.max(0, (parsed.data.expires_in ?? 300) - 60) * 1000 };
     return this.token.value;
   }

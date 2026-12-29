@@ -49,9 +49,9 @@ describe('Periculum client: authentication', () => {
     expect((t.mock.calls[4]![1]?.headers as Record<string, string>).authorization).toBe('Bearer second');
   });
   it('9. reports invalid credentials clearly, without logging the secret', async () => {
-    const t = vi.fn<typeof fetch>().mockResolvedValueOnce(json({ error: 'unauthorized_client' }, 401));
-    await expect(client(t).validateBvn(BVN, ok)).rejects.toThrow(/OAuth sign-in refused \(HTTP 401\)/);
-    expect(parsedLogs()[0]).toMatchObject({ path: 'oauth/token', status: 401, classification: 'INVALID_CREDENTIALS' });
+    const t = vi.fn<typeof fetch>().mockResolvedValueOnce(json({ error: 'unauthorized_client', error_description: 'Invalid client or Invalid client credentials' }, 400));
+    await expect(client(t).validateBvn(BVN, ok)).rejects.toThrow('OAuth sign-in refused (HTTP 400): unauthorized_client: Invalid client or Invalid client credentials');
+    expect(parsedLogs()[0]).toMatchObject({ path: 'oauth/token', status: 400, classification: 'INVALID_CREDENTIALS', body: 'unauthorized_client: Invalid client or Invalid client credentials' });
     expect(logs.join()).not.toContain(SECRET);
   });
 });
