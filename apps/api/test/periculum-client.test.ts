@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PericulumInsightsClient, classifyPericulum, periculumLog, syntheticPericulumStatement, syntheticPericulumStatementPdf } from '../src/integrations/credit-intelligence.js';
+import { PericulumInsightsClient, classifyPericulum, stagingPericulumClient, periculumLog, syntheticPericulumStatement, syntheticPericulumStatementPdf } from '../src/integrations/credit-intelligence.js';
 
 const SECRET = 'super-secret-value-xyz';
 const TOKEN = 'eyJ.token-abc-123';
@@ -52,6 +52,21 @@ describe('Periculum client: authentication', () => {
     const t = vi.fn<typeof fetch>().mockResolvedValueOnce(json({ error: 'unauthorized_client', error_description: 'Invalid client or Invalid client credentials' }, 400));
     await expect(client(t).validateBvn(BVN, ok)).rejects.toThrow('OAuth sign-in refused (HTTP 400): unauthorized_client: Invalid client or Invalid client credentials');
     expect(parsedLogs()[0]).toMatchObject({ path: 'oauth/token', status: 400, classification: 'INVALID_CREDENTIALS', body: 'unauthorized_client: Invalid client or Invalid client credentials' });
+    expect(logs.join()).not.toContain(SECRET);
+  });
+});
+
+describe('Periculum settings', () => {
+  it('trims stray spaces and line breaks from pasted credentials, and logs only that it did', async () => {
+    const t = vi.fn<typeof fetch>().mockResolvedValueOnce(json({ error: 'invalid_client', error_description: 'Invalid client credentials' }, 400));
+    const c = stagingPericulumClient({ APP_ENV: 'staging', PERICULUM_STAGING_APPROVED: 'true', PERICULUM_CLIENT_ID: ' insights-sterlingbankng-api ',
+      PERICULUM_CLIENT_SECRET: `${SECRET}\n`, PERICULUM_AUTH_URL: 'https://insightsb2b.auth-periculum.app/realms/prod/protocol/openid-connect/token',
+      PERICULUM_BASE_URL: 'https://api.insights-periculum.io' } as NodeJS.ProcessEnv, t)!;
+    await expect(c.getStatement(1, ok)).rejects.toThrow('invalid_client: Invalid client credentials');
+    const form = new URLSearchParams(String(t.mock.calls[0]![1]?.body));
+    expect(form.get('client_id')).toBe('insights-sterlingbankng-api');
+    expect(form.get('client_secret')).toBe(SECRET);
+    expect(parsedLogs()[0]).toMatchObject({ clientId: 'insights-sterlingbankng-api', whitespaceTrimmed: { clientId: true, clientSecret: true } });
     expect(logs.join()).not.toContain(SECRET);
   });
 });
